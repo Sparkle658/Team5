@@ -1,6 +1,6 @@
 """촬영 도구: 촬영 조건을 입력받고 웹캠 영상을 녹화한다. (담당: 팀원 B)
 
-사용 예: python -m src.record --camera 0
+사용 예: python -m analysis.record --camera 0
 녹화 화면에서 q를 누르면 종료하고 data/sessions.csv에 한 줄을 추가한다.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cv2
 
-from src.common import append_csv
+from analysis.common import append_csv
 
 CONDITIONS = ("upright", "slouched", "trunk_extend")
 SIDES = ("left", "right")

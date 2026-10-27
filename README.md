@@ -6,53 +6,76 @@
 2. **등(몸통) 기울기**
 3. **동작 중 몸통 젖혀짐** (보상 동작)
 
-을 측정하고 CSV로 기록하는 컴퓨터 비전 팀 프로젝트입니다. 언어는 Python 3.12만 사용합니다.
+을 측정하고 CSV로 기록하는 컴퓨터 비전 팀 프로젝트입니다. 분석·서버는 Python 3.12, 앱은 React Native(Expo)로 작성합니다.
 
 ## 팀원별 담당 파일
 
 | 담당 | 파일 | 내용 |
 |---|---|---|
-| 공통 | `src/common.py` | 모델 로드, 관절점 추출, 각도 계산, 평가 지표, CSV 저장 (**함수 이름·입출력 형식 변경 금지**) |
-| 팀원 A (팔 지표) | `src/arm.py` | `ArmTracker`: 거상 각도 평활화, 반복(rep) 구분, 최대 거상 |
-| | `src/report.py` | 세션별 측정 이력·통증 점수 그래프 |
-| 팀원 B (몸통 지표) | `src/trunk.py` | `TrunkTracker`: 몸통 기울기, 기준 자세(baseline), 정지/동작 구분 |
-| | `src/label_tool.py` | 영상 프레임 수동 라벨링 → `ground_truth.csv` |
-| | `src/record.py` | 촬영 조건 입력 + 웹캠 녹화 → `sessions.csv` |
-| | `src/live.py` | 통합 실행 (팔·몸통 결과를 합치는 유일한 곳) |
+| 공통 | `analysis/common.py` | 모델 로드, 관절점 추출, 각도 계산, 평가 지표, CSV 저장 (**함수 이름·입출력 형식 변경 금지**) |
+| 팀원 A (팔 지표) | `analysis/arm.py` | `ArmTracker`: 거상 각도 평활화, 반복(rep) 구분, 최대 거상 |
+| | `analysis/report.py` | 세션별 측정 이력·통증 점수 그래프 |
+| 팀원 B (몸통 지표) | `analysis/trunk.py` | `TrunkTracker`: 몸통 기울기, 기준 자세(baseline), 정지/동작 구분 |
+| | `analysis/label_tool.py` | 영상 프레임 수동 라벨링 → `ground_truth.csv` |
+| | `analysis/record.py` | 촬영 조건 입력 + 웹캠 녹화 → `sessions.csv` |
+| | `analysis/live.py` | 통합 실행 (팔·몸통 결과를 합치는 유일한 곳) |
 
 ```
-├── src/          소스 코드
-├── tests/        pytest 테스트
-├── notebooks/    분석용 노트북
-├── sample/       샘플 영상과 기대 결과 (저장소에 포함)
-├── data/         실제 영상과 CSV (git 제외, Google Drive 공유)
-└── docs/         촬영 프로토콜(protocol.md), 회의록(meetings/)
+Team5/
+├── frontend/          React Native + Expo 앱
+│   └── src/
+│       ├── app/         화면·라우팅 (expo-router)
+│       ├── components/  공통 UI
+│       ├── api/         서버 통신
+│       └── lib/         촬영 파일·초안 관리
+├── backend/           FastAPI·DB·분석 작업 관리
+├── analysis/          자세 추정·움직임 계산 파이프라인
+│   ├── notebooks/       분석용 노트북
+│   └── sample/          샘플 영상과 기대 결과 (저장소에 포함)
+├── configs/           촬영·분석 기준
+├── tests/             pytest 테스트
+├── docs/              촬영 프로토콜(protocol.md), 회의록(meetings/)
+├── .github/           CI (pytest, 프론트엔드 타입 검사)
+├── data/              실제 영상과 CSV (git 제외, Google Drive 공유)
+└── pyproject.toml     Python 의존성·pytest 설정
 ```
 
 ## 설치 (Windows)
 
+### Python (analysis, backend)
+
 ```powershell
 py -3.12 -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -e ".[backend,dev]"
 ```
 
 macOS/Linux는 `python3.12 -m venv .venv` → `source .venv/bin/activate`.
 YOLO 가중치(`yolov8n-pose.pt`)는 처음 실행할 때 자동으로 내려받습니다.
 
+### 프론트엔드 (Node.js 22 이상)
+
+```powershell
+cd frontend
+npm install
+copy .env.example .env      # EXPO_PUBLIC_API_URL을 백엔드 주소로 수정
+npm start
+```
+
 ## 실행 예
 
 ```powershell
-python -m src.live --source 0                          # 웹캠
-python -m src.live --source sample/sample.mp4          # 영상 파일
-python -m src.live --source sample/sample.mp4 --save   # data/에 CSV 저장
-python -m src.record                                   # 촬영 조건 입력 + 녹화
-python -m src.label_tool --video data/videos/XXX.mp4 --measurer A
-python -m src.report --mdc 5.0
+python -m analysis.live --source 0                                   # 웹캠
+python -m analysis.live --source analysis/sample/sample.mp4          # 영상 파일
+python -m analysis.live --source analysis/sample/sample.mp4 --save   # data/에 CSV 저장
+python -m analysis.record                                            # 촬영 조건 입력 + 녹화
+python -m analysis.label_tool --video data/videos/XXX.mp4 --measurer A
+python -m analysis.report --mdc 5.0
+uvicorn backend.main:app --reload                                    # 백엔드 서버
 pytest
 ```
 
-반드시 저장소 루트에서 `python -m src.<모듈>` 형식으로 실행합니다.
+반드시 저장소 루트에서 `python -m analysis.<모듈>` 형식으로 실행합니다.
 
 ## 각도 기준
 
@@ -141,6 +164,6 @@ pytest
 1. 작업 전에 항상 `git pull`.
 2. **자기 담당 파일만 수정**한다.
 3. `common.py` 수정은 **GitHub Issue로 먼저 합의**한 뒤 진행한다.
-4. push 전에 `pytest`와 sample 영상 실행(`python -m src.live --source sample/sample.mp4`)으로 확인한다.
+4. push 전에 `pytest`와 sample 영상 실행(`python -m analysis.live --source analysis/sample/sample.mp4`)으로 확인한다.
 5. `data/`와 촬영 영상은 GitHub가 아니라 **Google Drive 공유 폴더**에 둔다.
 6. 참여자는 이름 대신 **P1, P2**로 기록한다.

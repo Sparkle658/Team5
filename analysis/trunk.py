@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from src.common import Side, is_detected, select_side, trunk_tilt
+from analysis.common import Side, is_detected, select_side, trunk_tilt
 
 
 class TrunkTracker:

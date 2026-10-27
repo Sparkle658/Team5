@@ -1,7 +1,7 @@
 """수동 라벨링 도구: 영상 프레임에서 어깨·골반을 클릭해 몸통 기울기 정답값을 만든다. (담당: 팀원 B)
 
 사용 예:
-    python -m src.label_tool --video data/videos/S01.mp4 --session-id S01 --measurer B
+    python -m analysis.label_tool --video data/videos/S01.mp4 --session-id S01 --measurer B
 
 조작:
     a / d   : 이전 / 다음 프레임 (A / D 는 10프레임씩)
@@ -20,7 +20,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.common import append_csv
+from analysis.common import append_csv
 
 WINDOW = "label_tool"
 

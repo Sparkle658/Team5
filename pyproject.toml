@@ -1,0 +1,28 @@
+[project]
+name = "shoulder-measure"
+version = "0.1.0"
+description = "측면 영상으로 어깨 거상 각도와 몸통 기울기를 측정하는 Team5 프로젝트"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "ultralytics",
+    "opencv-python",
+    "numpy",
+    "pandas",
+    "matplotlib",
+    "scipy",
+]
+
+[project.optional-dependencies]
+backend = ["fastapi", "uvicorn[standard]"]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["analysis*", "backend*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

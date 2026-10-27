@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from src.common import Side, elevation_angle, is_detected, select_side
+from analysis.common import Side, elevation_angle, is_detected, select_side
 
 
 class ArmTracker:

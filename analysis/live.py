@@ -1,8 +1,8 @@
 """통합 실행 파일: 카메라/영상에서 팔·몸통 지표를 실시간으로 측정한다. (담당: 팀원 B)
 
 사용 예:
-    python -m src.live --source 0
-    python -m src.live --source sample/sample.mp4 --save
+    python -m analysis.live --source 0
+    python -m analysis.live --source analysis/sample/sample.mp4 --save
 
 팔(arm.py)과 몸통(trunk.py) 결과를 합치는 일은 이 파일에서만 한다.
 """
@@ -17,9 +17,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.arm import ArmTracker
-from src.common import KEYPOINT_NAMES, append_csv, extract_keypoints, is_detected, load_model, select_side
-from src.trunk import TrunkTracker
+from analysis.arm import ArmTracker
+from analysis.common import KEYPOINT_NAMES, append_csv, extract_keypoints, is_detected, load_model, select_side
+from analysis.trunk import TrunkTracker
 
 # COCO 골격 연결선 (관절점 인덱스 쌍)
 SKELETON = [

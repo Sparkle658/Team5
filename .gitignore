@@ -5,10 +5,18 @@ data/
 *.pt
 .venv/
 __pycache__/
+*.egg-info/
 .ipynb_checkpoints/
 .vscode/
+.env
 
-# sample/ 폴더의 샘플 영상은 저장소에 포함
-!sample/*.mp4
-!sample/*.mov
-!sample/*.avi
+# frontend
+node_modules/
+.expo/
+dist/
+web-build/
+
+# analysis/sample/ 폴더의 샘플 영상은 저장소에 포함
+!analysis/sample/*.mp4
+!analysis/sample/*.mov
+!analysis/sample/*.avi

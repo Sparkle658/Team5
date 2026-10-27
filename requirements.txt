@@ -1,7 +1,0 @@
-ultralytics
-opencv-python
-numpy
-pandas
-matplotlib
-scipy
-pytest

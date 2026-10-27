@@ -5,7 +5,7 @@ import csv
 import numpy as np
 import pytest
 
-from src.common import (
+from analysis.common import (
     KEYPOINT_NAMES,
     angle_between,
     append_csv,

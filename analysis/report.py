@@ -1,6 +1,6 @@
 """측정 이력 시각화. (담당: 팀원 A)
 
-사용 예: python -m src.report --reps data/reps.csv --pain data/pain_log.csv --mdc 5.0
+사용 예: python -m analysis.report --reps data/reps.csv --pain data/pain_log.csv --mdc 5.0
 """
 
 from __future__ import annotations
