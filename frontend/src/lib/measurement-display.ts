@@ -1,0 +1,34 @@
+import type { Analysis, Session } from './types';
+
+export const metricNames: Record<string, string> = {
+  arm_trunk_angle_deg: '팔–몸통 각도',
+  trunk_tilt_deg: '몸통 전체 기울기',
+  head_trunk_angle_deg: '머리–몸통 상대 기울기',
+  arm_elevation_deg: '팔 거상각 · 화면 수직 기준',
+  elbow_angle_deg: '팔꿈치 각도',
+  shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
+};
+
+/** Select by measurement definition, never replace a failed relative angle with a global angle. */
+export function armMetricKey(record?: Session | null): string {
+  const result = record?.analysis?.result;
+  return result?.versions.metric === 'upper-body-2d-v2' && (result.reference_mode ?? record?.setup.reference_mode ?? 'none') === 'none'
+    ? 'arm_elevation_deg' : 'arm_trunk_angle_deg';
+}
+
+export function metricLabel(key: string, analysis?: Analysis | null): string {
+  if (analysis?.result?.versions.metric === 'upper-body-2d-v2') {
+    const labels: Record<string, string> = {
+      arm_trunk_angle_deg: '팔–흉곽 표식축 각도',
+      trunk_tilt_deg: '흉곽 표식축 기울기',
+      head_trunk_angle_deg: '머리–흉곽 표식축 상대 기울기',
+    };
+    if (labels[key]) return labels[key];
+  }
+  return metricNames[key] || key;
+}
+
+export function formatMetric(value: number | null | undefined, unit = 'deg'): string {
+  if (value == null || !Number.isFinite(value)) return '측정 불가';
+  return unit === 'ratio' ? `${value.toFixed(3)}배` : `${value.toFixed(1)}°`;
+}

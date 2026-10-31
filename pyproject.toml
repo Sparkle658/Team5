@@ -4,17 +4,20 @@ version = "0.1.0"
 description = "측면 영상으로 어깨 거상 각도와 몸통 기울기를 측정하는 Team5 프로젝트"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "ultralytics",
-    "opencv-python",
-    "numpy",
+    "opencv-contrib-python==5.0.0.93",
+    "numpy==2.5.4",
     "pandas",
     "matplotlib",
     "scipy",
+    "rtmlib==0.0.14",
+    "onnxruntime==1.31.1",
+    "certifi",
 ]
 
 [project.optional-dependencies]
-backend = ["fastapi", "uvicorn[standard]"]
-dev = ["pytest"]
+backend = ["fastapi>=0.115,<1", "pydantic>=2.9,<3", "uvicorn[standard]", "python-multipart>=0.0.18", "reportlab>=4.2,<6"]
+dev = ["pytest", "httpx"]
+legacy = ["ultralytics"]
 
 [build-system]
 requires = ["setuptools>=68"]

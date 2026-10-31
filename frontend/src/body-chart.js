@@ -1,16 +1,17 @@
 import { StyleSheet, Text, View } from 'react-native'
+import { theme } from './theme'
 import Svg, { Circle, Ellipse, G, Path, Rect } from 'react-native-svg'
 
 import { DECOR, REGIONS, SIDE_LABELS, SILHOUETTE, VIEW_H, VIEW_W } from './body-chart-data'
 
 const colors = {
-  body: '#e9eef3',
-  bodyStroke: '#c5ced8',
-  decor: '#b8c2cd',
-  region: '#94a3b8',
-  selected: '#f97316',
-  label: '#64748b',
-  caption: '#334155',
+  body: theme.body.fill,
+  bodyStroke: theme.body.outline,
+  decor: theme.body.detail,
+  region: theme.body.region,
+  selected: theme.data.pain.location,
+  label: theme.text.secondary,
+  caption: theme.text.primary,
 }
 
 const SHAPES = { rect: Rect, ellipse: Ellipse, circle: Circle, path: Path }
@@ -60,6 +61,7 @@ function BodyView({ view, selected, onToggle, width }) {
 }
 
 // 앞면·뒷면 통증 부위 그림. selected: 선택된 부위 id 배열, onToggle: 부위를 누르면 id를 넘겨줌
+/** @param {{ selected?: string[], onToggle?: (id: string) => void, width?: number }} props */
 export default function BodyChart({ selected = [], onToggle = () => {}, width = 320 }) {
   const each = Math.max(0, (width - 16) / 2)
   return (
@@ -73,7 +75,7 @@ export default function BodyChart({ selected = [], onToggle = () => {}, width = 
 const s = StyleSheet.create({
   row: { flexDirection: 'row', justifyContent: 'space-between' },
   view: { alignItems: 'center' },
-  sideLabels: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 4 },
-  sideLabel: { fontSize: 11, color: colors.label },
-  caption: { marginTop: 4, fontSize: 13, fontWeight: '600', color: colors.caption },
+  sideLabels: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: theme.space[4] },
+  sideLabel: { fontSize: theme.fontSize[11], color: colors.label },
+  caption: { marginTop: theme.space[4], fontSize: theme.fontSize[13], fontWeight: theme.fontWeight[600], color: colors.caption },
 })

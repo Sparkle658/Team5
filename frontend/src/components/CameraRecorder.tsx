@@ -1,0 +1,188 @@
+import { theme } from '../theme';
+import { useEffect, useRef, useState } from 'react';
+import { AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as Speech from 'expo-speech';
+import { FramingGuide } from './FramingGuide';
+import { CaptureInstructions } from './CaptureInstructions';
+import { containFrame } from '../lib/recording-helpers';
+import { CAPTURE_PROTOCOL, type CaptureReferenceMode } from '../lib/capture-protocol';
+
+type Props = { visible: boolean; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean) => void };
+export default function CameraRecorder({ visible, facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
+  const [localFacingDirection, setLocalFacingDirection] = useState<'left' | 'right'>('right');
+  const guideDirection = facingDirection ?? localFacingDirection;
+  const camera = useRef<CameraView>(null);
+  const [permission, requestPermission] = useCameraPermissions();
+  const [ready, setReady] = useState(false);
+  const [stage, setStage] = useState<'ready' | 'countdown' | 'recording'>('ready');
+  const [countdown, setCountdown] = useState<number>(CAPTURE_PROTOCOL.setupSeconds);
+  const [seconds, setSeconds] = useState(0);
+  const [error, setError] = useState('');
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const cancel = useRef(false);
+  const interrupted = useRef(false);
+  const movementPrompted = useRef(false);
+  const stageRef = useRef(stage);
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const active = useRef(false);
+  const [speechUnavailable, setSpeechUnavailable] = useState(false);
+  const recordedHandler = useRef(onRecorded);
+  recordedHandler.current = onRecorded;
+
+  const clearTimers = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+    try {
+      void Speech.stop().catch(() => {});
+    } catch {
+      // Speech is optional; failure must not interrupt video capture.
+    }
+  };
+
+  const say = (text: string) => {
+    try {
+      Speech.speak(text, {
+        language: 'ko-KR',
+        rate: 1,
+        onError: () => setSpeechUnavailable(true),
+      });
+    } catch {
+      setSpeechUnavailable(true);
+    }
+  };
+
+  const finish = (discard: boolean) => {
+    if (discard) cancel.current = true;
+    clearTimers();
+    if (stageRef.current === 'recording') {
+      try {
+        camera.current?.stopRecording();
+      } catch {
+        setError('촬영 종료를 확인하지 못했어요. 저장된 영상이 있으면 미리보기에 표시해요.');
+      }
+      // Keep the recording locked until recordAsync resolves; accept a partial
+      // file on backgrounding, but discard only after explicit cancellation.
+      return;
+    }
+    cancel.current = true;
+    stageRef.current = 'ready';
+    setStage('ready');
+    active.current = false;
+  };
+
+  useEffect(() => {
+    if (!visible) {
+      finish(true);
+      setReady(false);
+    }
+    return () => {
+      cancel.current = true;
+      clearTimers();
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active' || !active.current) return;
+      if (stageRef.current === 'recording') {
+        interrupted.current = true;
+        finish(false);
+      } else {
+        finish(true);
+        setError('촬영 준비가 중단됐어요. 준비되면 다시 시작해 주세요.');
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  const record = async () => {
+    if (cancel.current || !camera.current) return;
+    stageRef.current = 'recording';
+    setStage('recording');
+    setSeconds(0);
+    movementPrompted.current = false;
+    say('촬영 시작. 팔을 내리고 편하게 멈춰 주세요.');
+    try {
+      const result = await camera.current.recordAsync({
+        maxDuration: CAPTURE_PROTOCOL.maxRecordingSeconds,
+        ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
+      });
+      if (!cancel.current && result?.uri) {
+        clearTimers();
+        recordedHandler.current(result.uri, interrupted.current);
+      }
+    } catch (e) {
+      if (!cancel.current) {
+        setError(e instanceof Error ? e.message : '촬영하지 못했어요. 저장 공간과 권한을 확인해 주세요.');
+      }
+    } finally {
+      clearTimers();
+      active.current = false;
+      stageRef.current = 'ready';
+      setStage('ready');
+    }
+  };
+
+  const begin = () => {
+    if (active.current || !ready) return;
+    active.current = true;
+    cancel.current = false;
+    interrupted.current = false;
+    setError('');
+    setCountdown(CAPTURE_PROTOCOL.setupSeconds);
+    setStage('countdown');
+    stageRef.current = 'countdown';
+    say('10초 뒤 촬영합니다. 측정할 팔이 카메라 쪽으로 오게 옆으로 서 주세요.');
+    for (let n = 1; n <= CAPTURE_PROTOCOL.setupSeconds; n++) {
+      timers.current.push(setTimeout(() => {
+        if (cancel.current) return;
+        setCountdown(CAPTURE_PROTOCOL.setupSeconds - n);
+        if (n === CAPTURE_PROTOCOL.setupSeconds) void record();
+      }, n * 1000));
+    }
+  };
+  const recordingProgress = ({ duration }: { duration: number }) => {
+    setSeconds(Math.floor(duration));
+    // Native media duration, not a JS timer: the baseline must contain three
+    // recorded seconds even if the recorder takes time to start.
+    if (duration >= CAPTURE_PROTOCOL.baselineSeconds && !movementPrompted.current && !cancel.current && !interrupted.current) {
+      movementPrompted.current = true;
+      say('이제 편안한 범위에서 팔을 앞으로 올려 주세요. 약 2초에 올리고 2초에 내리며 다섯 번 반복해 주세요.');
+    }
+  };
+
+  const frame = containFrame(size.width, size.height, 9, 16);
+  const width = frame.width;
+  return <Modal visible={visible} animationType="slide" onRequestClose={() => { finish(true); onClose(); }}>
+    <SafeAreaView style={s.screen}>
+      <View style={s.header}><Text style={s.title}>팔 앞으로 들기 · 측면 촬영</Text><Pressable accessibilityLabel="카메라 닫기" onPress={() => { finish(true); onClose(); }}><Text style={s.close}>닫기</Text></Pressable></View>
+      {!permission?.granted ? <View style={s.permission}><Text style={s.text}>후면 카메라 사용을 허용해 주세요. 영상에는 음성을 녹음하지 않아요.</Text><Pressable style={s.button} onPress={() => permission?.canAskAgain === false ? Linking.openSettings() : requestPermission()}><Text style={s.buttonText}>카메라 권한 허용</Text></Pressable></View> : <>
+        <View style={s.previewSpace} onLayout={e => setSize(e.nativeEvent.layout)}>
+          {visible && width > 0 && <View style={{ width, height: frame.height, overflow: 'hidden' }}>
+            <CameraView ref={camera} style={StyleSheet.absoluteFill} facing="back" mirror={false} mode="video" mute zoom={0} selectedLens={Platform.OS === 'ios' ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined} ratio="16:9" videoQuality="1080p" videoStabilizationMode="off" onCameraReady={() => setReady(true)} onMountError={e => { setReady(false); setError(e.message); }} onRecordingProgress={recordingProgress} />
+            <FramingGuide facing={guideDirection} referenceMode={referenceMode} />
+            {stage === 'countdown' && <View style={s.counter}><Text style={s.counterText}>{countdown}</Text></View>}
+          </View>}
+        </View>
+        <ScrollView style={s.instructions} contentContainerStyle={{ gap: theme.space[4], paddingBottom: theme.space[8] }}>
+          {!facingDirection && <View style={s.directionRow}>
+            {(['left', 'right'] as const).map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityState={{ selected: guideDirection === direction, disabled: stage !== 'ready' }} disabled={stage !== 'ready'} onPress={() => setLocalFacingDirection(direction)} style={[s.directionButton, guideDirection === direction && s.directionSelected, stage !== 'ready' && { opacity: 0.5 }]}>
+              <Text style={s.text}>{direction === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'}</Text>
+            </Pressable>)}
+          </View>}
+          <CaptureInstructions referenceMode={referenceMode} appearance="dark" compact />
+          <Text style={s.hint}>위·아래로 스크롤해 안내를 확인해요. 녹화 버튼은 아래에 고정되어 있어요.</Text>
+          {speechUnavailable && <Text style={s.hint}>음성 안내를 사용할 수 없어요. 화면의 준비 시간과 동작 순서를 먼저 확인해 주세요.</Text>}
+          <Pressable disabled={stage !== 'ready'} accessibilityRole="button" accessibilityState={{ disabled: stage !== 'ready' }} onPress={() => say('안내 음성이 들리면 촬영을 시작해 주세요.')}><Text style={[s.link, stage !== 'ready' && { opacity: 0.5 }]}>음성 안내 확인</Text></Pressable>
+        </ScrollView>
+        {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+        <View style={s.controls}><Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${seconds < CAPTURE_PROTOCOL.baselineSeconds ? '팔을 내리고 편하게 정지' : '2초 올리기·2초 내리기, 5회 목표'}` : stage === 'countdown' ? `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요` : '머리·아래 갈비뼈·팔과 손끝의 전체 궤적을 확인해 주세요.'}</Text>
+          <Pressable disabled={!ready && stage === 'ready'} style={[s.button, !ready && stage === 'ready' && { opacity: 0.4 }]} onPress={stage === 'recording' ? () => finish(false) : stage === 'countdown' ? () => finish(true) : begin}><Text style={s.buttonText}>{stage === 'recording' ? '촬영 종료' : stage === 'countdown' ? '준비 취소' : `${CAPTURE_PROTOCOL.setupSeconds}초 후 촬영 시작`}</Text></Pressable>
+        </View>
+      </>}
+    </SafeAreaView>
+  </Modal>;
+}
+const s = StyleSheet.create({ screen: { flex: 1, backgroundColor: theme.camera.background }, header: { flexDirection: 'row', justifyContent: 'space-between', gap: theme.space[8], padding: theme.space[14] }, title: { color: theme.camera.text, fontSize: theme.fontSize[17], fontWeight: theme.fontWeight[700], flex: 1 }, close: { color: theme.camera.accent, padding: theme.space[5] }, previewSpace: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 80 }, counter: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' }, counterText: { fontSize: theme.fontSize[64], color: theme.camera.text, fontWeight: theme.fontWeight[700] }, instructions: { maxHeight: 160, flexShrink: 1, marginHorizontal: theme.space[16], marginTop: theme.space[8] }, directionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[8], marginBottom: theme.space[4] }, directionButton: { borderWidth: 1, borderColor: theme.camera.outline, borderRadius: theme.radius[12], paddingHorizontal: theme.space[10], paddingVertical: theme.space[8] }, directionSelected: { borderColor: theme.camera.accent, backgroundColor: theme.camera.selection }, text: { color: theme.camera.text, fontSize: theme.fontSize[14], lineHeight: theme.lineHeight[21] }, hint: { color: theme.camera.muted, fontSize: theme.fontSize[12], lineHeight: theme.lineHeight[17] }, link: { color: theme.camera.accent, paddingVertical: theme.space[8] }, controls: { padding: theme.space[14], gap: theme.space[10], flexShrink: 0 }, button: { backgroundColor: theme.action.primary, borderRadius: theme.radius[16], padding: theme.space[16], alignItems: 'center', minHeight: 50 }, buttonText: { color: theme.camera.text, fontWeight: theme.fontWeight[700], fontSize: theme.fontSize[16] }, error: { color: theme.feedback.errorOnDark, marginHorizontal: theme.space[16] }, permission: { padding: theme.space[24], gap: theme.space[20] } });

@@ -1,0 +1,196 @@
+"""Public recording contracts. Missing pain/measurement values are not zero."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+Identifier = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")]
+Pain = Annotated[int, Field(strict=True, ge=0, le=10)]
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class CaptureSetup(Contract):
+    side: Literal["left", "right"]
+    facing_direction: Literal["left", "right"]
+    reference_mode: Literal["none", "aruco_pair"] = "none"
+    lens_height_cm: float | None = Field(default=None, gt=0, le=300)
+    distance_cm: float | None = Field(default=None, gt=0, le=2000)
+    tripod_used: bool = False
+    side_view_confirmed: bool = False
+    level_confirmed: bool = False
+    lighting: str = Field(default="", max_length=200)
+    clothing: str = Field(default="", max_length=200)
+    notes: str = Field(default="", max_length=2000)
+
+
+class Symptoms(Contract):
+    pain_before: Pain | None = None
+    pain_during: Pain | None = None
+    pain_regions: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=50)
+    group_pain: dict[Literal["neck", "shoulder", "back"], Pain | None] = Field(default_factory=dict)
+    neck_pain: bool | None = None
+    arm_tingling: bool | None = None
+    situations: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
+    treatments: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
+    exercise: str = Field(default="", max_length=2000)
+    notes: str = Field(default="", max_length=5000)
+
+
+class AnalysisCreate(Contract):
+    request_id: Identifier
+    video_id: Identifier
+    setup: CaptureSetup
+
+
+class SessionCreate(Contract):
+    request_id: Identifier
+    participant_id: Identifier
+    captured_at: datetime
+    movement_id: Literal["shoulder_flexion"] = "shoulder_flexion"
+    setup: CaptureSetup
+    video_id: Identifier | None = None
+    analysis_id: Identifier | None = None
+    symptoms: Symptoms = Field(default_factory=Symptoms)
+
+    @field_validator("captured_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("촬영 시각에 시간대가 필요합니다.")
+        return value.astimezone(ZoneInfo("Asia/Seoul"))
+
+    @model_validator(mode="after")
+    def require_video_for_analysis(self):
+        if self.analysis_id and not self.video_id:
+            raise ValueError("분석 결과를 연결하려면 영상 ID가 필요합니다.")
+        return self
+
+
+class SessionPatch(Contract):
+    symptoms: Symptoms | None = None
+    setup: CaptureSetup | None = None
+    analysis_id: Identifier | None = None
+
+
+class MetricQuality(Contract):
+    status: Literal["available", "caution", "unavailable"]
+    valid_duration_ratio: float = Field(ge=0, le=1)
+    valid_rep_count: int = Field(ge=0)
+    longest_missing_seconds: float = Field(ge=0)
+    reasons: list[str]
+    baseline_valid: bool
+    validation_status: Literal["unvalidated"] = "unvalidated"
+
+
+class MetricResult(Contract):
+    value: float | None
+    baseline: float | None
+    change: float | None
+    unit: Literal["deg", "ratio"] = "deg"
+    reference: Literal["thorax_surface_marker_axis", "camera_vertical", "upperarm_forearm"] | None = None
+    quality: MetricQuality
+
+
+class AnalysisMetrics(Contract):
+    arm_trunk_angle_deg: MetricResult
+    trunk_tilt_deg: MetricResult
+    head_trunk_angle_deg: MetricResult
+    # Optional to keep saved v1 analyses readable without fabricated new values.
+    arm_elevation_deg: MetricResult | None = None
+    elbow_angle_deg: MetricResult | None = None
+    shoulder_rise_ratio: MetricResult | None = None
+
+
+class HealthResponse(Contract):
+    status: Literal["ok"]
+
+
+class MovementResponse(Contract):
+    id: Identifier
+    name: str
+    enabled: bool
+    description: str | None = None
+    instructions: list[str] | None = None
+    protocol_version: str | None = None
+
+
+class VideoLimitsResponse(Contract):
+    max_bytes: int = Field(gt=0)
+    max_duration_seconds: float = Field(gt=0)
+    max_dimension: int | None = Field(default=None, gt=0)
+    extensions: list[str]
+    codecs: list[str] = Field(default_factory=list)
+
+
+class MovementCatalogResponse(Contract):
+    movements: list[MovementResponse]
+    limits: VideoLimitsResponse
+
+
+class VideoResponse(Contract):
+    """Only public metadata and relative media URLs; no storage path fields."""
+
+    id: Identifier
+    original_filename: str
+    duration_seconds: float = Field(gt=0, le=60)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    rotation: float
+    size_bytes: int = Field(gt=0)
+    playback_url: str
+    thumbnail_url: str
+    codec: Literal["h264", "hevc"] | None = None
+    validation: Literal["full_decode_passed"] | None = None
+    sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class AnalysisResultResponse(BaseModel):
+    """Validate core measurements and preserve versioned pipeline provenance."""
+
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+    metrics: AnalysisMetrics
+    versions: dict[str, str]
+    repetitions: list[dict[str, Any]]
+    processing_seconds: float | None = Field(default=None, ge=0)
+
+
+class AnalysisResponse(Contract):
+    id: Identifier
+    video_id: Identifier
+    setup: CaptureSetup
+    status: Literal["queued", "processing", "completed", "failed"]
+    progress: float = Field(ge=0, le=1)
+    error: str | None
+    result: AnalysisResultResponse | None
+    # The existing ISO strings are kept verbatim (including their UTC offset).
+    created_at: str
+    updated_at: str
+
+
+class SessionResponse(Contract):
+    id: Identifier
+    participant_id: Identifier
+    captured_at: str
+    movement_id: Identifier
+    setup: CaptureSetup
+    symptoms: Symptoms
+    video_id: Identifier | None
+    analysis_id: Identifier | None
+    protocol_version: str
+    created_at: str
+    updated_at: str
+    video: VideoResponse | None
+    analysis: AnalysisResponse | None
+    analysis_history: list[AnalysisResponse]
+    comparison_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SessionListResponse(Contract):
+    items: list[SessionResponse]
+    total: int = Field(ge=0)

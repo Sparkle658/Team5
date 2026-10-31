@@ -1,0 +1,116 @@
+"""SQLite metadata with short explicit transactions and additive schema setup."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def encode(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def connect(data_dir: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(data_dir / "app.sqlite3", timeout=30)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.execute("PRAGMA busy_timeout=30000")
+    return connection
+
+
+def initialize(data_dir: Path) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("videos", "analyses", "incoming"):
+        (data_dir / name).mkdir(exist_ok=True)
+    with closing(connect(data_dir)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            _archive_empty_legacy(connection)
+            schema = """
+        CREATE TABLE IF NOT EXISTS participants (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS videos (
+            id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
+            metadata TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS analyses (
+            id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
+            video_id TEXT NOT NULL REFERENCES videos(id), setup TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('queued','processing','completed','failed')),
+            progress REAL NOT NULL DEFAULT 0, result TEXT, error TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS analyses_queue ON analyses(status, created_at);
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
+            participant_id TEXT NOT NULL REFERENCES participants(id), captured_at TEXT NOT NULL,
+            movement_id TEXT NOT NULL, setup TEXT NOT NULL, symptoms TEXT NOT NULL,
+            video_id TEXT REFERENCES videos(id), analysis_id TEXT REFERENCES analyses(id),
+            protocol_version TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS sessions_participant_date ON sessions(participant_id, captured_at);
+        CREATE TABLE IF NOT EXISTS session_analyses (
+            session_id TEXT NOT NULL REFERENCES sessions(id), analysis_id TEXT NOT NULL REFERENCES analyses(id),
+            linked_at TEXT NOT NULL, PRIMARY KEY(session_id, analysis_id)
+        );
+            """
+            for statement in schema.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+
+
+def _archive_empty_legacy(connection) -> None:
+    """Preserve the empty prototype tables found in the existing workspace.
+
+    Never guess a migration for populated legacy records or silently replace
+    their payloads. Existing videos/CSVs remain untouched in every case.
+    """
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    expected = {"videos": {"request_hash"}, "analyses": {"setup", "request_hash"},
+                "sessions": {"captured_at", "symptoms", "request_hash"},
+                "participants": {"created_at"}, "session_analyses": {"linked_at"}}
+    incompatible = any(table in tables and not columns.issubset(
+        {row[1] for row in connection.execute(f"PRAGMA table_info({table})")})
+        for table, columns in expected.items())
+    if not incompatible:
+        return
+    existing = [table for table in expected if table in tables]
+    if any(connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in existing):
+        raise RuntimeError("이전 형식의 SQLite 기록이 있어 자동 변경하지 않았습니다. 기존 DB를 보존하고 "
+                           "TEAM5_DATA_DIR로 별도 저장소를 지정하거나 명시적인 데이터 이관을 진행하세요.")
+    suffix = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+    for table in existing:
+        connection.execute(f'ALTER TABLE "{table}" RENAME TO "legacy_{suffix}_{table}"')
+
+
+@contextmanager
+def transaction(data_dir: Path):
+    connection = connect(data_dir)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        yield connection
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@contextmanager
+def reader(data_dir: Path):
+    connection = connect(data_dir)
+    try:
+        yield connection
+    finally:
+        connection.close()

@@ -1,44 +1,68 @@
-"""측정 이력 시각화. (담당: 팀원 A)
-
-사용 예: python -m analysis.report --reps data/reps.csv --pain data/pain_log.csv --mdc 5.0
-"""
-
+"""Download the same PDF/CSV as the app; retain legacy CSV plotting as an explicit mode."""
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import urllib.parse
+import urllib.request
 
-import pandas as pd
 
+def plot_history(reps_csv: str | Path, pain_csv: str | Path, mdc: float | None = None) -> None:
+    import matplotlib.pyplot as plt
+    import pandas as pd
 
-def plot_history(reps_csv: str | Path, pain_csv: str | Path, mdc: float) -> None:
-    """세션별 최대 거상 각도·몸통 젖혀짐과 통증 점수 변화를 그린다.
-
-    Args:
-        reps_csv: reps.csv 경로.
-        pain_csv: pain_log.csv 경로.
-        mdc: 최소 탐지 변화량(도). 이보다 작은 변화는 측정 오차 범위로 표시한다.
-    """
-    reps = pd.read_csv(reps_csv) if Path(reps_csv).exists() else pd.DataFrame()
+    reps = pd.read_csv(reps_csv)
     pain = pd.read_csv(pain_csv) if Path(pain_csv).exists() else pd.DataFrame()
-    print(f"reps: {len(reps)}행, pain_log: {len(pain)}행, MDC={mdc}°")
-
-    # TODO(팀원 A):
-    #   - reps.csv의 session_id를 sessions.csv와 합쳐 날짜별로 정렬
-    #   - 세션별 max_elev 평균(±표준편차) 꺾은선 그래프, 첫 세션 기준 ±MDC 띠 표시
-    #   - trunk_ext_at_max를 같은 x축의 보조 그래프로 표시
-    #   - pain_log.csv의 pain_score를 날짜별로 겹쳐 그리기 (보조 y축)
-    #   - matplotlib으로 그린 뒤 docs/ 또는 data/ 아래에 PNG로 저장
-    print("TODO: plot_history는 아직 구현되지 않았습니다.")
+    columns = [column for column in ("max_elev", "trunk_ext_at_max") if column in reps]
+    if not columns or "session_id" not in reps:
+        raise ValueError("기존 reps CSV에 session_id/max_elev/trunk_ext_at_max가 필요합니다.")
+    summary = reps.groupby("session_id", sort=False)[columns].median()
+    figures, axes = plt.subplots(len(columns) + (0 if pain.empty else 1), 1, squeeze=False, figsize=(10, 4 * (len(columns) + (0 if pain.empty else 1))))
+    for index, column in enumerate(columns):
+        ax = axes[index, 0]
+        ax.plot(summary.index.astype(str), summary[column], "o-")
+        ax.set_ylabel(f"{column} (deg)")
+        # Legacy callers may explicitly supply an experimentally reviewed MDC.
+        if mdc is not None and mdc > 0 and not summary[column].dropna().empty:
+            baseline = summary[column].dropna().iloc[0]
+            ax.axhspan(baseline - mdc, baseline + mdc, alpha=0.12)
+    if not pain.empty:
+        if "session_id" in pain and "pain_score" in pain:
+            axes[-1, 0].plot(pain["session_id"].astype(str), pain["pain_score"], "o-")
+            axes[-1, 0].set_ylabel("Self-reported pain (0-10)")
+    figures.suptitle("Observed measurements; no causal or clinical-improvement inference")
+    figures.tight_layout()
+    destination = Path(reps_csv).with_name("history.png")
+    figures.savefig(destination)
+    plt.close(figures)
+    print(destination)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="측정 이력 그래프")
-    parser.add_argument("--reps", default="data/reps.csv")
-    parser.add_argument("--pain", default="data/pain_log.csv")
-    parser.add_argument("--mdc", type=float, default=0.0)
+    parser = argparse.ArgumentParser(description="앱과 동일한 기록 보고서 다운로드")
+    parser.add_argument("--api", default="http://127.0.0.1:8000")
+    parser.add_argument("--participant-id", default="P1")
+    parser.add_argument("--format", choices=("pdf", "csv"), default="pdf")
+    parser.add_argument("--date-from")
+    parser.add_argument("--date-to")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--reps", type=Path, help="기존 CSV 그래프 모드")
+    parser.add_argument("--pain", type=Path, default=Path("data/pain_log.csv"))
+    parser.add_argument("--mdc", type=float, help="직접 검토한 반복측정 MDC만 지정")
     args = parser.parse_args()
-    plot_history(args.reps, args.pain, args.mdc)
+    if args.reps:
+        plot_history(args.reps, args.pain, args.mdc)
+        return
+    query = {"participant_id": args.participant_id, "format": args.format}
+    if args.date_from:
+        query["date_from"] = args.date_from
+    if args.date_to:
+        query["date_to"] = args.date_to
+    destination = args.out or Path("data/reports") / f"report.{args.format}"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(args.api.rstrip("/") + "/reports?" + urllib.parse.urlencode(query), timeout=120) as response:
+        destination.write_bytes(response.read())
+    print(destination)
 
 
 if __name__ == "__main__":
