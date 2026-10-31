@@ -41,6 +41,7 @@
   "private": true,
   "devDependencies": {
     "@google/design.md": "0.4.0",
+    "@types/node": "22.20.5",
     "@types/react": "~19.3.0",
     "eslint": "^9.39.5",
     "eslint-config-expo": "~58.0.4",

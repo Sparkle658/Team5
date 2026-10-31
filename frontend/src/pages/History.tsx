@@ -51,7 +51,7 @@ function Trends({ items }: { items: Session[] }) {
 }
 function useRecords() {
   const { draft, update } = useDraft(); const [items, setItems] = useState<Session[]>([]); const [total, setTotal] = useState(0); const [error, setError] = useState(''); const [loading, setLoading] = useState(false); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [offset, setOffset] = useState(0); const sequence = useRef(0);
-  const load = useCallback(async (canApply = () => true) => {
+  const load = useCallback(async (canApply: () => boolean = () => true) => {
     const id = ++sequence.current;
     setLoading(true);
     try {
@@ -111,7 +111,7 @@ export function Records() {
 }
 export function Detail() {
   const { id } = useLocalSearchParams<{ id: string }>(); const [item, setItem] = useState<Session | null>(null); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [previous, setPrevious] = useState<Session | null>(null); const pendingAnalysis = useRef<{ id?: string; requestId: string } | null>(null);
-  const load = useCallback(async (canApply = () => true) => {
+  const load = useCallback(async (canApply: () => boolean = () => true) => {
     try {
       const result = await getSession(id);
       if (!canApply()) return;
