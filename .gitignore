@@ -3,6 +3,8 @@ data/
 *.mov
 *.avi
 *.pt
+*.onnx
+models/
 .venv/
 __pycache__/
 *.egg-info/

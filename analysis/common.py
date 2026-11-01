@@ -256,7 +256,9 @@ def bias(pred: Sequence[float], true: Sequence[float]) -> float:
 def mdc(first: Sequence[float], second: Sequence[float]) -> float:
     """최소 탐지 변화량 (Minimal Detectable Change, 95%).
 
-    같은 사람을 서로 다른 날 두 번 측정한 값으로 계산한다.
+    같은 사람이 같은 조건에서 짧은 간격으로 반복 촬영한 차이로 계산한다.
+    날짜 사이 실제 변화는 반복측정 오차의 입력으로 사용하지 않는다.
+    반환값을 임상적 호전 기준으로 해석하지 않는다.
 
     Args:
         first: 1회차 측정값.

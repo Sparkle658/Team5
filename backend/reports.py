@@ -1,0 +1,641 @@
+"""Exports of stored observations; this module never recomputes pose metrics.
+
+CSV keeps full stored numerical precision. PDF uses the same one-decimal display
+precision as the app. Comparison groups describe acquisition compatibility, not
+clinical comparability or evidence of a treatment effect.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import math
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
+
+
+METRICS = {
+    "arm_trunk_angle_deg": "팔–몸통 각도",
+    "trunk_tilt_deg": "몸통 기울기",
+    "head_trunk_angle_deg": "머리–몸통 상대 기울기",
+    "arm_elevation_deg": "팔 거상각 · 화면 수직 기준",
+    "elbow_angle_deg": "팔꿈치 각도",
+    "shoulder_rise_ratio": "어깨 상승 · 기준 표식 간격 대비",
+}
+QUALITY_LABELS = {
+    "available": "분석 가능",
+    "caution": "주의",
+    "unavailable": "측정 불가",
+}
+STATUS_LABELS = {
+    "queued": "분석 대기",
+    "processing": "분석 중",
+    "completed": "분석 완료",
+    "failed": "분석 실패",
+}
+QUALITY_REASON_LABELS = {
+    "tracking_lost": "분석 대상 추적 소실",
+    "multiple_people": "여러 사람이 보여 분석 대상이 불명확함",
+    "person_missing": "사람이 검출되지 않은 구간 있음",
+    "invalid_person_box": "사람 영역을 안정적으로 검출하지 못함",
+    "degenerate_body_axis": "몸통 기준축을 안정적으로 계산할 수 없음",
+    "thorax_reference_missing": "흉곽 표식 기준이 없어 상대 지표를 계산하지 않음",
+    "marker_baseline_missing": "처음 3초의 표식 기준 길이·위치가 확보되지 않음",
+    "baseline_marker_reference_missing": "처음 3초의 표식·어깨 기준이 부족함",
+    "baseline_marker_reference_missing_or_not_still": "표식 기준 구간이 부족하거나 움직임이 큼",
+    "reference_mode_none": "표식 없는 촬영으로 선택함",
+    "marker_pair_missing": "ID 0·ID 1 표식이 모두 보이지 않음",
+    "marker_duplicate_id": "같은 ID의 표식이 여러 개 보임",
+    "marker_invalid_corners": "표식 모서리를 안정적으로 읽지 못함",
+    "marker_outside_frame": "표식이 영상 밖에 있음",
+    "marker_degenerate_or_oblique": "표식이 작거나 비스듬하고 찌그러져 보임",
+    "marker_pair_degenerate": "표식 간격이 좁아 기준축 계산 불가",
+    "marker_pair_reversed": "표식 ID 0·ID 1의 위·아래 배치가 반대임",
+    "marker_axis_implausible": "표식축이 위·아래 배치와 크게 다름",
+    "marker_pair_scale_mismatch": "표식 크기·방향이 서로 다르게 보임",
+    "marker_person_reference_missing": "측정할 어깨 검출 누락으로 표식 연결 불가",
+    "marker_person_scale_missing": "상체 관절 부족으로 표식 위치 확인 불가",
+    "marker_separation_implausible": "상체 크기에 비해 표식 간격이 맞지 않음",
+    "marker_outside_selected_thorax_region": "표식이 선택한 상체 영역 밖에 있음",
+    "marker_person_box_invalid": "사람 영역을 확인하지 못함",
+    "marker_outside_selected_person": "표식이 검출된 사람 영역 밖에 있음",
+    "marker_runtime_unavailable": "표식 인식 기능을 불러오지 못함",
+    "marker_detection_failed": "해당 프레임 표식을 읽지 못함",
+    "thorax_tracking_gap_in_repetition": "반복 중 흉곽 기준 누락으로 상대 최대각 확정 불가",
+    "timestamp_gap_at_least_0.5_seconds": "영상 시각 간격이 0.5초 이상 끊김",
+    "degenerate_joint_vector": "관절 위치가 겹쳐 각도를 계산할 수 없음",
+    "baseline_missing_or_not_still": "처음 3초의 기준 자세가 부족하거나 움직임이 큼",
+    "missing_near_peak": "팔 최대 거상 부근에 검출 누락 있음",
+    "missing_at_peak": "팔 최대 거상 시점의 관절이 보이지 않음",
+    "insufficient_valid_duration": "유효 분석 구간이 70% 미만임",
+    "limited_valid_duration": "유효 분석 구간이 90% 미만임",
+    "no_valid_repetitions": "유효하게 완료된 반복이 없음",
+    "repetition_range_not_reached": "반복 판정 범위에 도달하지 않음",
+    "incomplete_repetition": "팔을 내리는 동작이 완료되지 않음",
+    "tracking_gap_at_least_0.5_seconds": "반복 중 0.5초 이상 검출 누락",
+    "movement_shorter_than_0.5_seconds": "반복 수행 시간이 0.5초 미만",
+    "fewer_than_three_repetitions": "유효 반복이 3회 미만임",
+    "tracking_gap_at_least_0.5_seconds": "반복 중 관절 검출이 0.5초 이상 끊김",
+    "movement_shorter_than_0.5_seconds": "동작이 0.5초보다 짧음",
+    "incomplete_repetition": "팔을 내리기 전에 영상이 종료됨",
+}
+SETUP_LABELS = {
+    "side": "측정 팔",
+    "facing_direction": "화면상 바라보는 방향",
+    "reference_mode": "흉곽 기준 방식",
+    "lens_height_cm": "렌즈 높이(cm)",
+    "distance_cm": "촬영 거리(cm)",
+    "tripod_used": "삼각대 사용",
+    "side_view_confirmed": "측면 배치 확인",
+    "level_confirmed": "수평 확인",
+    "lighting": "조명",
+    "clothing": "복장",
+}
+COMPARISON_SETUP_FIELDS = (
+    *SETUP_LABELS,
+    "condition",
+    "camera_facing",
+    "camera_model",
+    "lens",
+    "protocol_version",
+)
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _result(session: dict[str, Any]) -> dict[str, Any]:
+    return _dict(_dict(session.get("analysis")).get("result"))
+
+
+def _metric(session: dict[str, Any], name: str) -> dict[str, Any]:
+    return _dict(_dict(_result(session).get("metrics")).get(name))
+
+
+def _metric_value(session: dict[str, Any], name: str) -> float | None:
+    metric = _metric(session, name)
+    if _dict(metric.get("quality")).get("status") == "unavailable":
+        return None
+    return _number(metric.get("value"))
+
+
+def comparison_key(session: dict[str, Any]) -> str:
+    """Stable key for participant, task, acquisition conditions and versions.
+
+    Record IDs, pain scores, free-form notes and treatment history do not change
+    the key. Missing conditions are retained as missing; they are not presumed to
+    be known/equivalent to a confirmed condition. Heights 140 and 140.0 agree.
+    """
+    setup = _dict(session.get("setup"))
+    conditions = {name: setup.get(name) for name in COMPARISON_SETUP_FIELDS}
+    conditions["reference_mode"] = setup.get("reference_mode", "none")
+    for name in ("lens_height_cm", "distance_cm"):
+        conditions[name] = _number(conditions[name])
+    payload = {
+        "participant_id": session.get("participant_id"),
+        "movement_id": session.get("movement_id"),
+        "protocol_version": (
+            _dict(_result(session).get("versions")).get("protocol")
+            or session.get("protocol_version") or setup.get("protocol_version")
+        ),
+        "setup": conditions,
+        "versions": _dict(_result(session).get("versions")),
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _csv_cell(value: Any) -> Any:
+    """Keep missing values empty, and neutralize spreadsheet text formulas."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return value if math.isfinite(value) else ""
+    if isinstance(value, (list, dict)):
+        value = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    text = str(value)
+    stripped = text.lstrip(" \t\r\n\v\f\ufeff")
+    if stripped.startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
+        return "'" + text
+    return text
+
+
+def _timestamp(session: dict[str, Any]) -> float:
+    try:
+        value = datetime.fromisoformat(str(session.get("captured_at", "")).replace("Z", "+00:00"))
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=ZoneInfo("Asia/Seoul"))
+        return value.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def _sorted_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(sessions, key=lambda item: (_timestamp(item), str(item.get("id", ""))))
+
+
+def export_csv(sessions: list[dict[str, Any]]) -> bytes:
+    """One row per stored session, including missing/failed analyses."""
+    columns = [
+        "session_id", "participant_id", "captured_at", "movement_id",
+        "video_id", "original_filename", "analysis_id", "analysis_status", "analysis_error",
+        "comparison_key", *SETUP_LABELS, "capture_notes", "pain_before", "pain_during",
+        "pain_regions", "group_pain", "neck_pain", "arm_tingling", "situations",
+        "treatments", "exercise", "notes", "versions", "processing_seconds",
+        "repetition_reference", "dynamics", "marker_baseline",
+    ]
+    metric_fields = (
+        "value", "baseline", "change", "unit", "reference", "status", "valid_duration_ratio",
+        "valid_rep_count", "longest_missing_seconds", "baseline_valid",
+        "validation_status", "reasons",
+    )
+    columns.extend(f"{metric}_{field}" for metric in METRICS for field in metric_fields)
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\r\n")
+    writer.writeheader()
+    for session in _sorted_sessions(sessions):
+        setup = _dict(session.get("setup"))
+        symptoms = _dict(session.get("symptoms"))
+        analysis = _dict(session.get("analysis"))
+        result = _result(session)
+        row = {
+            "session_id": session.get("id"),
+            "participant_id": session.get("participant_id"),
+            "captured_at": session.get("captured_at"),
+            "movement_id": session.get("movement_id"),
+            "video_id": session.get("video_id"),
+            "original_filename": _dict(session.get("video")).get("original_filename"),
+            "analysis_id": session.get("analysis_id"),
+            "analysis_status": analysis.get("status"),
+            "analysis_error": analysis.get("error"),
+            "comparison_key": comparison_key(session),
+            **{name: setup.get(name) for name in SETUP_LABELS},
+            "capture_notes": setup.get("notes"),
+            **{name: symptoms.get(name) for name in (
+                "pain_before", "pain_during", "pain_regions", "group_pain", "neck_pain",
+                "arm_tingling", "situations", "treatments", "exercise", "notes",
+            )},
+            "versions": result.get("versions"),
+            "processing_seconds": result.get("processing_seconds"),
+            "repetition_reference": result.get("repetition_reference"),
+            "dynamics": result.get("dynamics"),
+            "marker_baseline": result.get("marker_baseline"),
+        }
+        for name in METRICS:
+            metric = _metric(session, name)
+            quality = _dict(metric.get("quality"))
+            for field in metric_fields:
+                value = metric.get(field) if field in ("value", "baseline", "change", "unit", "reference") else quality.get(field)
+                if field == "value":
+                    value = _metric_value(session, name)
+                row[f"{name}_{field}"] = value
+        writer.writerow({key: _csv_cell(value) for key, value in row.items()})
+    return output.getvalue().encode("utf-8-sig")
+
+
+def _pdf_font() -> str:
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    font_name = "Team5Korean"
+    if font_name in pdfmetrics.getRegisteredFontNames():
+        return font_name
+    candidates = [
+        os.environ.get("TEAM5_PDF_FONT", ""),
+        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+        "/System/Library/Fonts/AppleGothic.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "C:/Windows/Fonts/malgun.ttf",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            try:
+                pdfmetrics.registerFont(TTFont(font_name, candidate, subfontIndex=0))
+                return font_name
+            except Exception:
+                # Some TTC files use outlines unsupported by ReportLab. Try the
+                # next local font without silently dropping Korean characters.
+                continue
+    fallback = "HYGothic-Medium"
+    if fallback not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(UnicodeCIDFont(fallback))
+    return fallback
+
+
+def _text(value: Any) -> str:
+    if value is None or value == "":
+        return "미입력"
+    if isinstance(value, bool):
+        return "예" if value else "아니오"
+    if isinstance(value, list):
+        return ", ".join(_text(item) for item in value) if value else "없음"
+    if isinstance(value, dict):
+        return ", ".join(f"{key}: {_text(item)}" for key, item in value.items()) if value else "없음"
+    return str(value)
+
+
+def _decimal(value: Any, suffix: str = "°") -> str:
+    number = _number(value)
+    digits = 3 if suffix == "배" else 2 if suffix == "초" else 1
+    return "—" if number is None else f"{number:.{digits}f}{suffix}"
+
+
+def _unit(name: str) -> str:
+    return "배" if name == "shoulder_rise_ratio" else "°"
+
+
+def _metric_label(session: dict, name: str) -> str:
+    if _dict(_result(session).get("versions")).get("metric") == "upper-body-2d-v2":
+        labels = {"arm_trunk_angle_deg": "팔–흉곽 표식축 각도", "trunk_tilt_deg": "흉곽 표식축 기울기",
+                  "head_trunk_angle_deg": "머리–흉곽 표식축 상대 기울기"}
+        return labels.get(name, METRICS[name])
+    return METRICS[name]
+
+
+def _date(session: dict[str, Any], short: bool = False) -> str:
+    timestamp = _timestamp(session)
+    if timestamp == 0:
+        return _text(session.get("captured_at"))
+    value = datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Seoul"))
+    return value.strftime("%m/%d %H:%M" if short else "%Y-%m-%d %H:%M:%S (한국 시간)")
+
+
+def _paragraph(value: Any, style: Any) -> Any:
+    from reportlab.platypus import Paragraph
+
+    return Paragraph(escape(_text(value)).replace("\n", "<br/>"), style)
+
+
+def _artifact_path(data_dir: Path, folder: str, artifact_id: Any, filename: str) -> Path | None:
+    if not isinstance(artifact_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", artifact_id):
+        return None
+    root = (data_dir / folder).resolve()
+    path = (root / artifact_id / filename).resolve()
+    return path if path.is_relative_to(root) and path.is_file() else None
+
+
+def _representative_image(data_dir: Path, session: dict[str, Any]) -> tuple[Path | None, str]:
+    analysis = _dict(session.get("analysis"))
+    analysis_id = session.get("analysis_id") or analysis.get("id")
+    if analysis.get("status") == "completed":
+        path = _artifact_path(data_dir, "analyses", analysis_id, "representative.jpg")
+        if path is not None:
+            peak_frame = _result(session).get("representative_peak_frame")
+            caption = (
+                f"분석 대표 프레임 · 유효 반복의 팔 최대 거상 시점 (프레임 {peak_frame})"
+                if peak_frame is not None
+                else "분석 대표 프레임 · 유효 반복의 최대 거상 시점은 확보되지 않았습니다."
+            )
+            return path, caption
+    return (
+        _artifact_path(data_dir, "videos", session.get("video_id"), "thumbnail.jpg"),
+        "영상 시작 대표 프레임 · 팔 최대 거상 시점을 나타내는 이미지는 아닙니다.",
+    )
+
+
+def _quality_reasons(reasons: Any) -> str:
+    if not reasons:
+        return "없음"
+    part_labels = {"ear": "귀", "shoulder": "어깨", "elbow": "팔꿈치", "hip": "골반", "wrist": "손목"}
+    suffixes = {
+        "_missing_or_occluded": "가려졌거나 검출되지 않음",
+        "_outside_frame": "영상 밖에 있음",
+        "_near_frame_edge": "영상 가장자리에 가까움",
+    }
+    labels = []
+    for reason in reasons:
+        if reason in QUALITY_REASON_LABELS:
+            labels.append(QUALITY_REASON_LABELS[reason])
+            continue
+        label = str(reason)
+        for suffix, description in suffixes.items():
+            if label.endswith(suffix):
+                part = label[:-len(suffix)]
+                # Use a particle-free label because Korean part names have
+                # different final consonants (어깨/골반/팔꿈치).
+                label = f"{part_labels.get(part, part)}: {description}"
+                break
+        labels.append(label)
+    return "; ".join(labels)
+
+
+def _chart(sessions: list[dict[str, Any]], name: str, width: float, font: str) -> Any:
+    """A flowable chart with real time on x; missing observations break lines."""
+    from reportlab.lib import colors
+    from reportlab.platypus import Flowable
+
+    class TrendChart(Flowable):
+        def __init__(self) -> None:
+            super().__init__()
+            self.width = width
+            self.height = 119
+
+        def draw(self) -> None:
+            canvas = self.canv
+            left, right, bottom, top = 43.0, self.width - 12, 25.0, self.height - 24
+            pain = name == "pain_during"
+            values = [
+                _number(_dict(item.get("symptoms")).get(name)) if pain else _metric_value(item, name)
+                for item in sessions
+            ]
+            present = [value for value in values if value is not None]
+            canvas.setFillColor(colors.HexColor("#0f172a"))
+            canvas.setFont(font, 9)
+            canvas.drawString(0, self.height - 11, "동작 중 어깨 통증 (점)" if pain else f"{_metric_label(sessions[0], name)} ({_unit(name)})")
+            if not present:
+                canvas.setFillColor(colors.HexColor("#64748b"))
+                canvas.drawString(left, bottom + 24, "측정값 없음")
+                return
+            if pain:
+                minimum, maximum = 0.0, 10.0
+            else:
+                lo, hi = min(present), max(present)
+                padding = max(0.02 if name == "shoulder_rise_ratio" else 1.0, (hi - lo) * 0.15)
+                minimum, maximum = (lo - padding, hi + padding) if name == "shoulder_rise_ratio" else (math.floor(lo - padding), math.ceil(hi + padding))
+            times = [_timestamp(item) for item in sessions]
+            first, last = min(times), max(times)
+            xs = [
+                (left + right) / 2 if first == last else left + (stamp - first) / (last - first) * (right - left)
+                for stamp in times
+            ]
+            canvas.setFont(font, 7)
+            for value in (minimum, (minimum + maximum) / 2, maximum):
+                y = bottom + (value - minimum) / (maximum - minimum) * (top - bottom)
+                canvas.setStrokeColor(colors.HexColor("#e2e8f0"))
+                canvas.line(left, y, right, y)
+                canvas.setFillColor(colors.HexColor("#64748b"))
+                canvas.drawRightString(left - 6, y - 2, f"{value:g}")
+            color = colors.HexColor("#d97706" if pain else "#0d9488")
+            canvas.setStrokeColor(color)
+            canvas.setFillColor(color)
+            canvas.setLineWidth(1.2)
+            previous = None
+            for x, value in zip(xs, values):
+                if value is None:
+                    previous = None
+                    continue
+                y = bottom + (value - minimum) / (maximum - minimum) * (top - bottom)
+                if previous is not None:
+                    canvas.line(previous[0], previous[1], x, y)
+                canvas.circle(x, y, 2, stroke=0, fill=1)
+                previous = (x, y)
+            # Keep sparse labels readable even when many observations have nearly
+            # identical timestamps. Detailed timestamps remain in record blocks.
+            label_indices = sorted({0, len(sessions) // 2, len(sessions) - 1})
+            last_label_x = -100.0
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            for index in label_indices:
+                x = xs[index]
+                if x - last_label_x < 70:
+                    continue
+                canvas.drawCentredString(x, bottom - 14, _date(sessions[index], short=True))
+                last_label_x = x
+
+    return TrendChart()
+
+
+def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
+    """Create a Korean PDF of stored results without interpreting causation."""
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_LEFT
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.utils import ImageReader
+    from reportlab.platypus import (
+        Image, KeepTogether, PageBreak, SimpleDocTemplate, Spacer, Table, TableStyle,
+    )
+
+    sessions = _sorted_sessions(sessions)
+    font = _pdf_font()
+    output = io.BytesIO()
+    document = SimpleDocTemplate(
+        output, pagesize=A4, leftMargin=42, rightMargin=42, topMargin=38, bottomMargin=42,
+        title="움직임 및 증상 기록", author="Team5", pageCompression=1,
+    )
+    base = ParagraphStyle(
+        "Body", fontName=font, fontSize=9, leading=14, textColor=colors.HexColor("#334155"),
+        wordWrap="CJK", alignment=TA_LEFT, spaceAfter=6,
+    )
+    title = ParagraphStyle("Title", parent=base, fontSize=19, leading=26, spaceAfter=12, keepWithNext=True)
+    heading = ParagraphStyle("Heading", parent=base, fontSize=12, leading=18, spaceBefore=8, spaceAfter=8, keepWithNext=True)
+    small = ParagraphStyle("Small", parent=base, fontSize=7.5, leading=11, textColor=colors.HexColor("#64748b"))
+    cell = ParagraphStyle("Cell", parent=base, fontSize=8, leading=12, spaceAfter=0)
+    story: list[Any] = [
+        _paragraph("움직임 및 증상 기록", title),
+        _paragraph(f"기록 {len(sessions)}개 · 생성 {datetime.now(ZoneInfo('Asia/Seoul')):%Y-%m-%d %H:%M} (한국 시간)", base),
+        _paragraph(
+            "이 보고서는 영상에서 관찰한 움직임과 사용자가 입력한 증상을 함께 제공합니다. "
+            "지표는 측면 영상에 투영된 2차원 값입니다. 표식축은 피부·옷 표면의 기준이며 해부학적 흉곽축이 아닙니다. "
+            "화면 수직 기준 팔 각도에는 몸통 기울기가 포함됩니다. 몸통 기울기는 흉추 후만각이 아니며, "
+            "머리–몸통 상대 기울기는 CVA 또는 해부학적 경추 각도가 아닙니다. "
+            "각도만으로 질환, 통증의 원인, 발생 확률 또는 치료 효과를 판정하지 않습니다.", base,
+        ),
+        _paragraph(
+            "유효 분석 구간 비율은 관절 검출과 계산 가능 구간을 나타내며 정확도 확률이 아닙니다. "
+            "측정 불가 값은 0으로 대체하지 않습니다. 별도 검증 결과가 없는 지표는 오차 검증 전으로 표시합니다.", small,
+        ),
+    ]
+    if not sessions:
+        story.append(_paragraph("선택한 참여자와 기간에 저장된 기록이 없습니다.", base))
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for session in sessions:
+        groups.setdefault(comparison_key(session), []).append(session)
+    for index, (key, records) in enumerate(groups.items(), start=1):
+        sample = records[0]
+        setup = _dict(sample.get("setup"))
+        story.extend([
+            _paragraph(f"비교 그룹 {index} · 참여자 {_text(sample.get('participant_id'))}", heading),
+            _paragraph(
+                f"동작: {'팔 앞으로 들기' if sample.get('movement_id') == 'shoulder_flexion' else _text(sample.get('movement_id'))} · "
+                f"측정 팔: {'왼쪽' if setup.get('side') == 'left' else '오른쪽' if setup.get('side') == 'right' else '미입력'} · "
+                f"기록 {len(records)}개 · 그룹 {key[:10]}", base,
+            ),
+            _paragraph(
+                "참여자·동작·측정 측·촬영 조건·분석 버전이 같은 기록끼리 표시합니다. "
+                "미입력 조건은 동일한 실제 촬영 환경을 보증하지 않습니다. 누락값에서는 선이 끊어집니다.", small,
+            ),
+        ])
+        for name in (*METRICS, "pain_during"):
+            if name != "pain_during" and not any(name in _dict(_result(record).get("metrics")) for record in records):
+                continue
+            story.append(_chart(records, name, document.width, font))
+        if index < len(groups):
+            story.append(Spacer(1, 12))
+
+    if sessions:
+        story.append(PageBreak())
+        story.append(_paragraph("개별 기록", title))
+    for index, session in enumerate(sessions, start=1):
+        setup = _dict(session.get("setup"))
+        symptoms = _dict(session.get("symptoms"))
+        analysis = _dict(session.get("analysis"))
+        result = _result(session)
+        status = analysis.get("status")
+        story.extend([
+            _paragraph(f"{index}. {_date(session)} · {_text(session.get('participant_id'))}", heading),
+            _paragraph(f"기록 ID: {_text(session.get('id'))} · 분석: {STATUS_LABELS.get(status, '분석 연결 없음')}", small),
+        ])
+        if analysis.get("error"):
+            story.append(_paragraph(f"분석 실패 사유: {_text(analysis['error'])}", base))
+        table_data = [[_paragraph(label, cell) for label in ("지표", "대표값", "시작값", "시작 대비", "품질")]]
+        for name, label in METRICS.items():
+            metric = _metric(session, name)
+            if not metric:
+                continue
+            quality = _dict(metric.get("quality"))
+            table_data.append([_paragraph(value, cell) for value in (
+                _metric_label(session, name), _decimal(_metric_value(session, name), _unit(name)), _decimal(metric.get("baseline"), _unit(name)),
+                _decimal(metric.get("change"), _unit(name)), QUALITY_LABELS.get(quality.get("status"), "측정값 없음"),
+            )])
+        table = Table(table_data, colWidths=[document.width * ratio for ratio in (.32, .15, .15, .17, .21)], repeatRows=1, hAlign="LEFT")
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f0fdfa")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+            ("LINEBELOW", (0, 0), (-1, 0), .6, colors.HexColor("#99f6e4")),
+            ("LINEBELOW", (0, 1), (-1, -1), .3, colors.HexColor("#e2e8f0")),
+        ]))
+        story.extend([table, Spacer(1, 6)])
+        upper_body = _dict(result.get("versions")).get("metric") == "upper-body-2d-v2"
+        story.append(_paragraph(
+            ("대표값은 유효 반복의 중앙값입니다. 상체 v2의 반복은 화면 수직 기준 팔 각도로 구분하며, "
+             "표식 상대각의 최대 시점에 흉곽·머리·어깨 상승을 함께 기록합니다. 어깨 상승의 배수 단위는 기준 표식 간격 대비입니다. "
+             if upper_body else "대표값은 유효 반복의 중앙값이며, 몸통·머리는 각 반복의 팔 최대 거상 시점 값입니다. ")
+            + "시작 대비 값은 반복별 변화량의 중앙값입니다. —는 측정값 또는 기준 자세가 없음을 뜻합니다.", small,
+        ))
+        for name, label in METRICS.items():
+            quality = _dict(_metric(session, name).get("quality"))
+            if not quality:
+                continue
+            ratio = _number(quality.get("valid_duration_ratio"))
+            coverage = "—" if ratio is None else f"{ratio * 100:.1f}%"
+            missing = _decimal(quality.get("longest_missing_seconds"), "초")
+            validation = "오차 검증 전" if quality.get("validation_status", "unvalidated") == "unvalidated" else _text(quality.get("validation_status"))
+            story.append(_paragraph(
+                f"{_metric_label(session, name)}: 유효 분석 구간 {coverage}, 유효 반복 {_text(quality.get('valid_rep_count'))}회, "
+                f"최장 누락 {missing}, 기준 자세 {'확보' if quality.get('baseline_valid') else '부족'}, {validation}. "
+                f"제한 사유: {_quality_reasons(quality.get('reasons', []))}", small,
+            ))
+        dynamics = _dict(result.get("dynamics"))
+        if dynamics:
+            story.append(_paragraph("움직임 시간 · 화면 수직 기준 팔 각도", heading))
+            phase_labels = {"ascent": "상승", "descent": "하강", "ascent_0_60": "상승 0–60°",
+                            "ascent_60_120": "상승 60–120°", "descent_60_120": "하강 120–60°", "descent_0_60": "하강 60–0°"}
+            for repetition in dynamics.get("repetitions", []):
+                phase_text = []
+                for key, label in phase_labels.items():
+                    phase = _dict(repetition.get(key))
+                    if phase.get("valid"):
+                        detail = f"{_decimal(phase.get('duration_s'), '초')}, 평균 속력 {_decimal(phase.get('mean_speed_deg_s'), '°/초')}"
+                        if phase.get("range_fully_traversed") is False:
+                            detail += " (관찰된 일부 범위만)"
+                    else:
+                        detail = "측정 불가 · 구간 미완료 또는 검출 누락"
+                    phase_text.append(f"{label}: {detail}")
+                story.append(_paragraph(f"{repetition.get('rep_no')}회 — " + " · ".join(phase_text), small))
+            story.append(_paragraph("시간·속도는 관찰된 동작 정보이며 통증·충돌 여부를 판정하지 않습니다.", small))
+        story.extend([
+            _paragraph(
+                f"어깨 통증: 촬영 전 {_decimal(symptoms.get('pain_before'), '점')} / "
+                f"동작 중 최대 {_decimal(symptoms.get('pain_during'), '점')} (0–10점, 사용자 보고)", base,
+            ),
+            _paragraph(f"통증 부위: {_text(symptoms.get('pain_regions', []))} · 부위별 점수: {_text(symptoms.get('group_pain'))}", base),
+            _paragraph(f"목 통증 동반: {_text(symptoms.get('neck_pain'))} · 팔 저림: {_text(symptoms.get('arm_tingling'))}", base),
+            _paragraph(f"상황: {_text(symptoms.get('situations', []))}", base),
+            _paragraph(f"운동·치료: {_text(symptoms.get('treatments', []))} · 운동 기록: {_text(symptoms.get('exercise'))}", base),
+            _paragraph(f"메모: {_text(symptoms.get('notes'))}", base),
+        ])
+        direction_labels = {"left": "왼쪽", "right": "오른쪽"}
+        conditions = []
+        for key, label in SETUP_LABELS.items():
+            value = setup.get(key)
+            if key in ("side", "facing_direction"):
+                value = direction_labels.get(value, value)
+            conditions.append(f"{label}: {_text(value)}")
+        story.append(_paragraph("촬영 조건 — " + " · ".join(conditions), small))
+        story.append(_paragraph(f"촬영 메모: {_text(setup.get('notes'))}", small))
+        versions = _dict(result.get("versions"))
+        story.append(_paragraph("분석 버전 — " + _text(versions), small))
+        story.append(_paragraph(f"영상 ID: {_text(session.get('video_id'))} · 분석 ID: {_text(session.get('analysis_id'))}", small))
+        thumbnail, caption = _representative_image(Path(data_dir), session)
+        if thumbnail is not None:
+            try:
+                image_width, image_height = ImageReader(str(thumbnail)).getSize()
+                scale = min(document.width / image_width, 150 / image_height)
+                image = Image(str(thumbnail), width=image_width * scale, height=image_height * scale)
+                image.hAlign = "LEFT"
+                story.append(KeepTogether([image, _paragraph(caption, small)]))
+            except Exception:
+                story.append(_paragraph("대표 프레임을 읽을 수 없어 이미지 표시를 생략했습니다.", small))
+        story.append(Spacer(1, 12))
+
+    def footer(canvas: Any, doc: Any) -> None:
+        canvas.saveState()
+        canvas.setFont(font, 7)
+        canvas.setFillColor(colors.HexColor("#64748b"))
+        canvas.drawString(42, 23, "Team5 · 움직임 및 사용자 보고 증상 기록")
+        canvas.drawRightString(A4[0] - 42, 23, str(doc.page))
+        canvas.restoreState()
+
+    document.build(story, onFirstPage=footer, onLaterPages=footer)
+    return output.getvalue()

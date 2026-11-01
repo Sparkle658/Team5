@@ -1,0 +1,64 @@
+"""Public response contract cases, prepared for explicit user-run pytest."""
+
+import pytest
+from pydantic import ValidationError
+
+from backend.schemas import AnalysisResultResponse, CaptureSetup, MetricResult, MovementCatalogResponse, VideoResponse
+from backend.settings import movement_catalog
+
+
+def test_disabled_movements_keep_optional_fields_absent():
+    source = movement_catalog()
+    output = MovementCatalogResponse.model_validate(source).model_dump(exclude_unset=True)
+    assert output == source
+    disabled = next(item for item in output["movements"] if not item["enabled"])
+    assert "instructions" not in disabled
+    assert "description" not in disabled
+
+
+def test_video_response_rejects_storage_paths_and_keeps_optional_fields_absent():
+    source = {
+        "id": "video-1", "original_filename": "팔 들기.mp4", "duration_seconds": 10,
+        "width": 1080, "height": 1920, "rotation": 0, "size_bytes": 100,
+        "playback_url": "/videos/video-1/playback", "thumbnail_url": "/videos/video-1/thumbnail",
+    }
+    output = VideoResponse.model_validate(source).model_dump(exclude_unset=True)
+    assert output == source
+    assert "codec" not in output
+    with pytest.raises(ValidationError):
+        VideoResponse.model_validate({**source, "original_file": "/private/video.mp4"})
+
+
+def test_analysis_response_keeps_provenance_but_validates_metrics():
+    metric = {
+        "value": None, "baseline": None, "change": None, "unit": "deg",
+        "quality": {
+            "status": "unavailable", "valid_duration_ratio": 0, "valid_rep_count": 0,
+            "longest_missing_seconds": 3, "reasons": ["person_missing"],
+            "baseline_valid": False, "validation_status": "unvalidated",
+        },
+    }
+    source = {
+        "metrics": {name: metric for name in ("arm_trunk_angle_deg", "trunk_tilt_deg", "head_trunk_angle_deg")},
+        "versions": {"model": "rtmpose-l-body7-384-v1", "metric": "2d-angles-v1"},
+        "repetitions": [], "processing_seconds": 1.5,
+        "artifacts": {"frames": "frames.csv"}, "packages": {"rtmlib": "0.0.14"},
+        "representative_peak_frame": None, "limitations": ["2d_projection_only"],
+    }
+    output = AnalysisResultResponse.model_validate(source).model_dump(exclude_unset=True)
+    assert output == source
+    invalid = {**source, "metrics": {**source["metrics"], "trunk_tilt_deg": {**metric, "value": float("nan")}}}
+    with pytest.raises(ValidationError):
+        AnalysisResultResponse.model_validate(invalid)
+
+
+def test_upper_body_reference_is_explicit_and_ratio_is_not_an_angle():
+    assert CaptureSetup(side="left", facing_direction="right").reference_mode == "none"
+    with pytest.raises(ValidationError):
+        CaptureSetup(side="left", facing_direction="right", reference_mode="inferred_hip")
+    metric = MetricResult(value=0.125, baseline=0, change=0.125, unit="ratio", quality={
+        "status": "caution", "valid_duration_ratio": 0.8, "valid_rep_count": 2,
+        "longest_missing_seconds": 0.2, "reasons": [], "baseline_valid": True,
+    })
+    assert metric.model_dump()["unit"] == "ratio"
+    assert metric.value == 0.125
