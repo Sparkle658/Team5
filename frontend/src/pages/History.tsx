@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Crypto from 'expo-crypto';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
-import { useDraft } from '../lib/draft';
+import { useAuth } from '../lib/auth';
 import { useForegroundPolling } from '../lib/useForegroundPolling';
 import { errorMessage, getSession, listSessions, mediaUrl, patchSession, query, shareDownload, startAnalysis } from '../lib/api';
 import type { Session } from '../lib/types';
@@ -50,13 +50,12 @@ function Trends({ items }: { items: Session[] }) {
   </Card>;
 }
 function useRecords() {
-  const { draft, update } = useDraft(); const [items, setItems] = useState<Session[]>([]); const [total, setTotal] = useState(0); const [error, setError] = useState(''); const [loading, setLoading] = useState(false); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [offset, setOffset] = useState(0); const sequence = useRef(0);
+  const { scopeKey } = useAuth(); const [items, setItems] = useState<Session[]>([]); const [total, setTotal] = useState(0); const [error, setError] = useState(''); const [loading, setLoading] = useState(false); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [offset, setOffset] = useState(0); const sequence = useRef(0);
   const load = useCallback(async (canApply: () => boolean = () => true) => {
     const id = ++sequence.current;
     setLoading(true);
     try {
       const data = await listSessions({
-        participant_id: draft.participantId,
         date_from: from,
         date_to: to,
         limit: 50,
@@ -72,17 +71,15 @@ function useRecords() {
     } finally {
       if (id === sequence.current && canApply()) setLoading(false);
     }
-  }, [draft.participantId, from, to, offset]);
-  useForegroundPolling(load, 10000, true, JSON.stringify([draft.participantId, from, to, offset]));
+  }, [from, to, offset]);
+  useForegroundPolling(load, 10000, true, JSON.stringify([scopeKey, from, to, offset]));
 
-  const participant = (value: string) => { setOffset(0); update({ participantId: value }); };
-  return { participantId: draft.participantId, participant, items, total, error, setError, loading, load, from, to, setFrom, setTo, offset, setOffset };
+  return { items, total, error, setError, loading, load, from, to, setFrom, setTo, offset, setOffset };
 }
 export function Dashboard() {
   const r = useRecords();
   return <Page title="오늘의 움직임" subtitle="어깨 움직임과 목·몸통의 변화를 함께 기록해요.">
 <Card>
-<Field label="익명 참여자 ID" value={r.participantId} onChangeText={r.participant} autoCapitalize="none" />
 <Text style={styles.heading}>저장된 기록 {r.total}개</Text>
 <Button title="새 기록 시작" onPress={() => router.push('/record')} />
 </Card>
@@ -94,10 +91,9 @@ export function Dashboard() {
 }
 export function Records() {
   const r = useRecords(); const [exporting, setExporting] = useState(false);
-  const download = async (format: 'pdf' | 'csv') => { setExporting(true); try { await shareDownload(`/reports?${query({ participant_id: r.participantId, date_from: r.from, date_to: r.to, format })}`, format); } catch (e) { r.setError(errorMessage(e)); } finally { setExporting(false); } };
+  const download = async (format: 'pdf' | 'csv') => { setExporting(true); try { await shareDownload(`/reports?${query({ date_from: r.from, date_to: r.to, format })}`, format); } catch (e) { r.setError(errorMessage(e)); } finally { setExporting(false); } };
   return <Page title="내 기록" subtitle="영상 분석 결과와 증상 기록을 확인해요.">
 <Card title="조회 조건">
-<Field label="익명 참여자 ID" value={r.participantId} onChangeText={r.participant} autoCapitalize="none" />
 <Field label="시작 날짜 (YYYY-MM-DD, 선택)" value={r.from} onChangeText={v => { r.setOffset(0); r.setFrom(v); }} placeholder="YYYY-MM-DD" />
 <Field label="마지막 날짜 (YYYY-MM-DD, 선택)" value={r.to} onChangeText={v => { r.setOffset(0); r.setTo(v); }} placeholder="YYYY-MM-DD" />
 <Button title="새로고침" secondary onPress={() => void r.load()} busy={r.loading} />
@@ -117,7 +113,7 @@ export function Detail() {
       if (!canApply()) return;
       setItem(result);
       setError('');
-      const records = await listSessions({ participant_id: result.participant_id, limit: 200 });
+      const records = await listSessions({ limit: 200 });
       if (!canApply()) return;
       setPrevious(records.items.find(s => s.id !== result.id
         && s.captured_at < result.captured_at
@@ -135,7 +131,7 @@ export function Detail() {
 <Button title="기록 목록으로" secondary onPress={() => router.replace('/records')} />
 <ErrorText message={error} />{!item ? <ActivityIndicator color={theme.action.primary} /> : <>
     <Card title="촬영 정보">
-<Text style={styles.text}>{item.participant_id} · 팔 앞으로 들기 · {item.setup.side === 'left' ? '왼팔' : '오른팔'}</Text>
+<Text style={styles.text}>내 기록 · 팔 앞으로 들기 · {item.setup.side === 'left' ? '왼팔' : '오른팔'}</Text>
 <Text style={styles.muted}>화면 {item.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}을 바라봄 · 렌즈 높이 {item.setup.lens_height_cm ?? '미입력'}cm · 거리 {item.setup.distance_cm ?? '미입력'}cm{ '\n' }고정 {item.setup.tripod_used ? '확인' : '미확인'} · 측면 {item.setup.side_view_confirmed ? '확인' : '미확인'} · 수평 {item.setup.level_confirmed ? '확인' : '미확인'}</Text>{item.video && <>
 <VideoPreview key={item.video.id} uri={mediaUrl(item.video.playback_url)} />
 <Text style={styles.muted}>{item.video.original_filename} · {item.video.duration_seconds.toFixed(1)}초</Text>

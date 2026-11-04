@@ -12,22 +12,29 @@ from backend.worker import claim, recover_interrupted
 @pytest.fixture
 def client(tmp_path):
     with TestClient(create_app(tmp_path)) as value:
+        registered = value.post("/auth/register", json={
+            "email": "recording@example.com", "nickname": "기록 테스트",
+            "password": "recording test password 123",
+        })
+        assert registered.status_code == 201
+        value.headers["Authorization"] = f"Bearer {registered.json()['token']}"
         yield value
 
 
 def session_payload(**changes):
-    return {"request_id": "save-1", "participant_id": "P1", "captured_at": "2026-10-31T09:00:00+09:00",
+    return {"request_id": "save-1", "captured_at": "2026-10-31T09:00:00+09:00",
             "setup": {"side": "right", "facing_direction": "left"},
             "symptoms": {"pain_before": 0, "pain_during": None, "notes": "분석 없이도 보존"}, **changes}
 
 
 def seed_video(client, video_id="video-1"):
     directory = client.app.state.data_dir
+    owner = client.get("/auth/me").json()["id"]
     with db.transaction(directory) as connection:
-        connection.execute("INSERT INTO videos VALUES (?,?,?,?,?)",
+        connection.execute("INSERT INTO videos (id,request_id,request_hash,metadata,created_at,owner_user_id) VALUES (?,?,?,?,?,?)",
                            (video_id, video_id, "hash", db.encode({"original_filename": "팔 들기.mp4",
                             "original_file": "original.mp4", "duration_seconds": 12,
-                            "width": 1080, "height": 1920, "rotation": 0, "size_bytes": 100}), db.now()))
+                            "width": 1080, "height": 1920, "rotation": 0, "size_bytes": 100}), db.now(), owner))
     return video_id
 
 
@@ -43,6 +50,7 @@ def test_symptom_only_persists_and_retry_is_idempotent(client):
     assert restored["analysis"] is None
     assert restored["symptoms"]["notes"] == "분석 없이도 보존"
     with TestClient(create_app(client.app.state.data_dir)) as restarted:
+        restarted.headers["Authorization"] = client.headers["Authorization"]
         assert restarted.get(f"/sessions/{restored['id']}").status_code == 200
 
 

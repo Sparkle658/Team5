@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator, model_validator
 
 Identifier = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")]
 Pain = Annotated[int, Field(strict=True, ge=0, le=10)]
@@ -13,6 +13,59 @@ Pain = Annotated[int, Field(strict=True, ge=0, le=10)]
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class EmailCredentials(Contract):
+    email: EmailStr = Field(max_length=254)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class LoginRequest(EmailCredentials):
+    password: SecretStr = Field(min_length=1, max_length=128)
+
+
+class RegisterRequest(EmailCredentials):
+    password: SecretStr = Field(min_length=4, max_length=128)
+    nickname: str = Field(min_length=1, max_length=30)
+
+    @field_validator("nickname", mode="before")
+    @classmethod
+    def trim_nickname(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class ProfilePatch(Contract):
+    nickname: str = Field(min_length=1, max_length=30)
+
+    @field_validator("nickname", mode="before")
+    @classmethod
+    def trim_nickname(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class PasswordChange(Contract):
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+    new_password: SecretStr = Field(min_length=4, max_length=128)
+
+
+class AccountWithdrawal(Contract):
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+
+
+class MemberResponse(Contract):
+    id: Identifier
+    email: str
+    nickname: str
+
+
+class LoginResponse(Contract):
+    user: MemberResponse
+    token: str
+    expires_at: str
 
 
 class CaptureSetup(Contract):
@@ -50,7 +103,6 @@ class AnalysisCreate(Contract):
 
 class SessionCreate(Contract):
     request_id: Identifier
-    participant_id: Identifier
     captured_at: datetime
     movement_id: Literal["shoulder_flexion"] = "shoulder_flexion"
     setup: CaptureSetup

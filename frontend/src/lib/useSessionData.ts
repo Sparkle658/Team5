@@ -1,33 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { errorMessage, getMovements, listSessions } from './api';
+import { useAuth } from './auth';
+import { getAuthLease, isAuthLeaseCurrent } from './auth-session';
 import type { Movements, Session } from './types';
 
-type Snapshot = { participant: string; items: Session[]; loaded: boolean; error: string };
+type Snapshot = { scope: string | null; items: Session[]; loaded: boolean; error: string };
 
 /** Original tab navigation has no Router context; poll using native app activity. */
-export function useSessionData(participant: string, enabled: boolean) {
-  const [snapshot, setSnapshot] = useState<Snapshot>({ participant: '', items: [], loaded: false, error: '' });
+export function useSessionData(enabled = true) {
+  const { scopeKey } = useAuth();
+  const [snapshot, setSnapshot] = useState<Snapshot>({ scope: null, items: [], loaded: false, error: '' });
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
-  const visible = snapshot.participant === participant;
+  const visible = snapshot.scope === scopeKey;
 
   useEffect(() => {
-    if (!enabled) return;
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(participant)) {
-      setSnapshot({ participant, items: [], loaded: false, error: '새 기록 화면에서 참여자 ID를 입력해 주세요. 영문·숫자·하이픈·밑줄을 사용할 수 있어요.' });
-      setLoading(false);
-      return;
-    }
+    if (!enabled || !scopeKey) return;
+    const lease = getAuthLease();
     let disposed = false;
     let running = false;
     let generation = 0;
     const load = async () => {
-      if (disposed || running || AppState.currentState !== 'active') return;
+      if (disposed || running || !isAuthLeaseCurrent(lease) || AppState.currentState !== 'active') return;
       running = true;
       const ticket = generation;
-      const valid = () => !disposed && ticket === generation && AppState.currentState === 'active';
+      const valid = () => !disposed && isAuthLeaseCurrent(lease) && ticket === generation && AppState.currentState === 'active';
       setLoading(true);
       try {
         // Read every server page; totals and weekly counts must not describe only page 1.
@@ -35,24 +34,24 @@ export function useSessionData(participant: string, enabled: boolean) {
         let offset = 0;
         let total = Infinity;
         while (offset < total && valid()) {
-          const page = await listSessions({ participant_id: participant, limit: 200, offset });
+          const page = await listSessions({ limit: 200, offset });
           if (!valid()) return;
           page.items.forEach(item => records.set(item.id, item));
           total = page.total;
           offset += page.items.length;
           if (!page.items.length) break;
         }
-        if (valid()) setSnapshot({ participant, items: [...records.values()], loaded: true, error: '' });
+        if (valid()) setSnapshot({ scope: scopeKey, items: [...records.values()], loaded: true, error: '' });
       } catch (error) {
         if (valid()) setSnapshot(old => ({
-          participant,
-          items: old.participant === participant ? old.items : [],
-          loaded: old.participant === participant && old.loaded,
+          scope: scopeKey,
+          items: old.scope === scopeKey ? old.items : [],
+          loaded: old.scope === scopeKey && old.loaded,
           error: errorMessage(error),
         }));
       } finally {
         running = false;
-        if (!disposed) setLoading(false);
+        if (!disposed && isAuthLeaseCurrent(lease)) setLoading(false);
       }
     };
     void load();
@@ -62,7 +61,7 @@ export function useSessionData(participant: string, enabled: boolean) {
       if (state === 'active') void load();
     });
     return () => { disposed = true; generation += 1; clearInterval(timer); listener.remove(); };
-  }, [participant, enabled, revision]);
+  }, [scopeKey, enabled, revision]);
 
   return {
     items: visible ? snapshot.items : [],

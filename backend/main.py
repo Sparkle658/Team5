@@ -10,12 +10,14 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from backend import db
+from backend.auth import CurrentMember, assert_current_member, current_member, router as auth_router
 from backend.schemas import (
     AnalysisCreate, AnalysisResponse, CaptureSetup, HealthResponse, MovementCatalogResponse,
     SessionCreate, SessionListResponse, SessionPatch, SessionResponse, VideoResponse,
@@ -36,10 +38,15 @@ def request_value(payload) -> dict:
     return value
 
 
-def required(connection, table, item_id):
+def required(connection, table, item_id, owner_user_id):
     if table not in {"videos", "analyses", "sessions"}:
         raise ValueError("Invalid table")
-    row = connection.execute(f"SELECT * FROM {table} WHERE id=?", (item_id,)).fetchone()
+    if table == "analyses":
+        row = connection.execute("""SELECT a.* FROM analyses a JOIN videos v ON v.id=a.video_id
+            WHERE a.id=? AND v.owner_user_id=?""", (item_id, owner_user_id)).fetchone()
+    else:
+        row = connection.execute(f"SELECT * FROM {table} WHERE id=? AND owner_user_id=?",
+                                 (item_id, owner_user_id)).fetchone()
     if row is None:
         raise HTTPException(404, "요청한 기록을 찾을 수 없습니다.")
     return row
@@ -65,31 +72,33 @@ def session_public(connection, row):
                                       "analysis_id", "protocol_version", "created_at", "updated_at")}
     value["setup"] = json.loads(row["setup"])
     value["symptoms"] = json.loads(row["symptoms"])
-    value["video"] = video_public(required(connection, "videos", row["video_id"])) if row["video_id"] else None
-    value["analysis"] = analysis_public(required(connection, "analyses", row["analysis_id"])) if row["analysis_id"] else None
+    owner = row["owner_user_id"]
+    value["video"] = video_public(required(connection, "videos", row["video_id"], owner)) if row["video_id"] else None
+    value["analysis"] = analysis_public(required(connection, "analyses", row["analysis_id"], owner)) if row["analysis_id"] else None
     histories = connection.execute("""SELECT a.* FROM analyses a JOIN session_analyses sa
-        ON a.id=sa.analysis_id WHERE sa.session_id=? ORDER BY sa.linked_at DESC""", (row["id"],)).fetchall()
+        ON a.id=sa.analysis_id JOIN videos v ON v.id=a.video_id
+        WHERE sa.session_id=? AND v.owner_user_id=? ORDER BY sa.linked_at DESC""", (row["id"], owner)).fetchall()
     value["analysis_history"] = [analysis_public(item) for item in histories]
     value["comparison_key"] = comparison_key(value)
     return value
 
 
-def validate_link(connection, video_id, analysis_id, setup):
+def validate_link(connection, video_id, analysis_id, setup, owner_user_id):
     if video_id:
-        required(connection, "videos", video_id)
+        required(connection, "videos", video_id, owner_user_id)
     if analysis_id:
-        analysis = required(connection, "analyses", analysis_id)
+        analysis = required(connection, "analyses", analysis_id, owner_user_id)
         if analysis["video_id"] != video_id:
             raise HTTPException(409, "분석 결과와 선택한 영상이 다릅니다.")
         if CaptureSetup.model_validate(json.loads(analysis["setup"])).model_dump() != CaptureSetup.model_validate(setup).model_dump():
             raise HTTPException(409, "분석의 촬영 조건과 기록의 조건이 다릅니다. 다시 분석하거나 분석 연결을 해제하세요.")
 
 
-def filters(participant_id, date_from, date_to, movement_id):
+def filters(owner_user_id, date_from, date_to, movement_id):
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "시작일은 종료일보다 늦을 수 없습니다.")
-    clauses, values = [], []
-    for field, value in (("participant_id", participant_id), ("movement_id", movement_id)):
+    clauses, values = ["owner_user_id=?"], [owner_user_id]
+    for field, value in (("movement_id", movement_id),):
         if value is not None:
             clauses.append(f"{field}=?")
             values.append(value)
@@ -110,8 +119,26 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Team5 움직임 기록", lifespan=lifespan)
     app.state.data_dir = storage
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PATCH"],
-                       allow_headers=["Content-Type"], allow_credentials=False)
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                       allow_headers=["Content-Type", "Authorization", "Range"], allow_credentials=False)
+    app.include_router(auth_router)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, error: RequestValidationError):
+        # Pydantic's default response includes input, potentially the password.
+        return JSONResponse(status_code=422, content={"detail": [
+            {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+            for item in error.errors()]})
+
+    @app.middleware("http")
+    async def private_response(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(("/auth", "/videos", "/analyses", "/sessions", "/reports")):
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["Pragma"] = "no-cache"
+            existing_vary = response.headers.get("Vary")
+            response.headers["Vary"] = f"{existing_vary}, Authorization" if existing_vary else "Authorization"
+        return response
 
     @app.get("/health", response_model=HealthResponse)
     def health():
@@ -124,7 +151,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @app.post("/videos", status_code=201, response_model=VideoResponse, response_model_exclude_unset=True)
     async def upload_video(file: UploadFile = File(...),
                            request_id: str = Form(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$"),
-                           original_filename: str | None = Form(default=None, max_length=255)):
+                           original_filename: str | None = Form(default=None, max_length=255),
+                           member: CurrentMember = Depends(current_member)):
         filename = Path((original_filename or file.filename or "video.mp4").replace("\\", "/")).name
         video_id = str(uuid.uuid4())
         incoming, output = storage / "incoming" / video_id, storage / "videos" / video_id
@@ -143,20 +171,24 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             with db.reader(storage) as connection:
                 previous = connection.execute("SELECT * FROM videos WHERE request_id=?", (request_id,)).fetchone()
                 if previous:
+                    previous = required(connection, "videos", previous["id"], member.id)
                     if previous["request_hash"] != digest:
                         raise HTTPException(409, "같은 요청 ID로 다른 영상을 제출할 수 없습니다.")
                     return video_public(previous)
             metadata = await run_in_threadpool(validate_and_prepare, incoming, output, filename)
             metadata["sha256"] = hasher.hexdigest()
             with db.transaction(storage) as connection:
+                assert_current_member(connection, member)
                 previous = connection.execute("SELECT * FROM videos WHERE request_id=?", (request_id,)).fetchone()
                 if previous:
+                    previous = required(connection, "videos", previous["id"], member.id)
                     if previous["request_hash"] != digest:
                         raise HTTPException(409, "같은 요청 ID로 다른 영상을 제출할 수 없습니다.")
                     return video_public(previous)
-                connection.execute("INSERT INTO videos VALUES (?,?,?,?,?)",
-                                   (video_id, request_id, digest, db.encode(metadata), db.now()))
-                response = video_public(required(connection, "videos", video_id))
+                connection.execute("""INSERT INTO videos
+                    (id,request_id,request_hash,metadata,created_at,owner_user_id) VALUES (?,?,?,?,?,?)""",
+                                   (video_id, request_id, digest, db.encode(metadata), db.now(), member.id))
+                response = video_public(required(connection, "videos", video_id, member.id))
             committed = True
             return response
         except VideoError as exc:
@@ -170,49 +202,51 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             if not committed and output.exists():
                 shutil.rmtree(output)
 
-    def video_file(video_id, name, media_type):
+    def video_file(video_id, name, media_type, owner_user_id):
         with db.reader(storage) as connection:
-            required(connection, "videos", video_id)
+            required(connection, "videos", video_id, owner_user_id)
         path = storage / "videos" / video_id / name
         if not path.is_file():
             raise HTTPException(404, "영상 파일이 없습니다. 원본 저장소를 확인하세요.")
         return FileResponse(path, media_type=media_type)
 
     @app.get("/videos/{video_id}/playback")
-    def playback(video_id: str):
-        return video_file(video_id, "playback.mp4", "video/mp4")
+    def playback(video_id: str, member: CurrentMember = Depends(current_member)):
+        return video_file(video_id, "playback.mp4", "video/mp4", member.id)
 
     @app.get("/videos/{video_id}/thumbnail")
-    def thumbnail(video_id: str):
-        return video_file(video_id, "thumbnail.jpg", "image/jpeg")
+    def thumbnail(video_id: str, member: CurrentMember = Depends(current_member)):
+        return video_file(video_id, "thumbnail.jpg", "image/jpeg", member.id)
 
     @app.post("/analyses", status_code=202, response_model=AnalysisResponse, response_model_exclude_unset=True)
-    def create_analysis(payload: AnalysisCreate):
+    def create_analysis(payload: AnalysisCreate, member: CurrentMember = Depends(current_member)):
         value = request_value(payload)
         digest = fingerprint(value)
         with db.transaction(storage) as connection:
+            assert_current_member(connection, member)
             previous = connection.execute("SELECT * FROM analyses WHERE request_id=?", (payload.request_id,)).fetchone()
             if previous:
+                previous = required(connection, "analyses", previous["id"], member.id)
                 if previous["request_hash"] != digest:
                     raise HTTPException(409, "같은 요청 ID의 분석 조건이 변경되었습니다.")
                 return analysis_public(previous)
-            required(connection, "videos", payload.video_id)
+            required(connection, "videos", payload.video_id, member.id)
             analysis_id, timestamp = str(uuid.uuid4()), db.now()
             connection.execute("""INSERT INTO analyses
                 (id,request_id,request_hash,video_id,setup,status,created_at,updated_at)
                 VALUES (?,?,?,?,?,'queued',?,?)""",
                 (analysis_id, payload.request_id, digest, payload.video_id, db.encode(value["setup"]), timestamp, timestamp))
-            return analysis_public(required(connection, "analyses", analysis_id))
+            return analysis_public(required(connection, "analyses", analysis_id, member.id))
 
     @app.get("/analyses/{analysis_id}", response_model=AnalysisResponse, response_model_exclude_unset=True)
-    def get_analysis(analysis_id: str):
+    def get_analysis(analysis_id: str, member: CurrentMember = Depends(current_member)):
         with db.reader(storage) as connection:
-            return analysis_public(required(connection, "analyses", analysis_id))
+            return analysis_public(required(connection, "analyses", analysis_id, member.id))
 
     @app.get("/analyses/{analysis_id}/frames.csv")
-    def frames_csv(analysis_id: str):
+    def frames_csv(analysis_id: str, member: CurrentMember = Depends(current_member)):
         with db.reader(storage) as connection:
-            analysis = required(connection, "analyses", analysis_id)
+            analysis = required(connection, "analyses", analysis_id, member.id)
             if analysis["status"] != "completed":
                 raise HTTPException(409, "분석 완료 후 다운로드할 수 있습니다.")
         path = storage / "analyses" / analysis_id / "frames.csv"
@@ -221,54 +255,60 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         return FileResponse(path, media_type="text/csv; charset=utf-8", filename=f"frames-{analysis_id}.csv")
 
     @app.post("/sessions", status_code=201, response_model=SessionResponse, response_model_exclude_unset=True)
-    def create_session(payload: SessionCreate):
+    def create_session(payload: SessionCreate, member: CurrentMember = Depends(current_member)):
         value = request_value(payload)
         digest = fingerprint(value)
         with db.transaction(storage) as connection:
+            assert_current_member(connection, member)
             previous = connection.execute("SELECT * FROM sessions WHERE request_id=?", (payload.request_id,)).fetchone()
             if previous:
+                previous = required(connection, "sessions", previous["id"], member.id)
                 if previous["request_hash"] != digest:
                     raise HTTPException(409, "저장 재시도의 내용이 변경되었습니다. 기존 요청을 먼저 확인하세요.")
                 return session_public(connection, previous)
-            validate_link(connection, payload.video_id, payload.analysis_id, value["setup"])
+            validate_link(connection, payload.video_id, payload.analysis_id, value["setup"], member.id)
             protocol = PROTOCOL_VERSION
             if payload.analysis_id:
-                linked = required(connection, "analyses", payload.analysis_id)
+                linked = required(connection, "analyses", payload.analysis_id, member.id)
                 if linked["result"]:
                     protocol = json.loads(linked["result"]).get("versions", {}).get("protocol", protocol)
             session_id, timestamp = str(uuid.uuid4()), db.now()
-            connection.execute("INSERT OR IGNORE INTO participants VALUES (?,?)", (payload.participant_id, timestamp))
-            connection.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                               (session_id, payload.request_id, digest, payload.participant_id,
+            connection.execute("""INSERT INTO sessions
+                (id,request_id,request_hash,participant_id,captured_at,movement_id,setup,symptoms,
+                 video_id,analysis_id,protocol_version,created_at,updated_at,owner_user_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                               (session_id, payload.request_id, digest, member.participant_id,
                                 value["captured_at"], payload.movement_id, db.encode(value["setup"]),
                                 db.encode(value["symptoms"]), payload.video_id, payload.analysis_id,
-                                protocol, timestamp, timestamp))
+                                protocol, timestamp, timestamp, member.id))
             if payload.analysis_id:
                 connection.execute("INSERT INTO session_analyses VALUES (?,?,?)", (session_id, payload.analysis_id, timestamp))
-            return session_public(connection, required(connection, "sessions", session_id))
+            return session_public(connection, required(connection, "sessions", session_id, member.id))
 
     @app.patch("/sessions/{session_id}", response_model=SessionResponse, response_model_exclude_unset=True)
-    def patch_session(session_id: str, payload: SessionPatch):
+    def patch_session(session_id: str, payload: SessionPatch, member: CurrentMember = Depends(current_member)):
         updates = payload.model_dump(mode="json", exclude_unset=True)
         if any(key in updates and updates[key] is None for key in ("setup", "symptoms")):
             raise HTTPException(422, "촬영 조건과 증상 객체는 null로 바꿀 수 없습니다.")
         with db.transaction(storage) as connection:
-            current = required(connection, "sessions", session_id)
+            assert_current_member(connection, member)
+            current = required(connection, "sessions", session_id, member.id)
             setup = updates.get("setup", json.loads(current["setup"]))
             analysis_id = updates.get("analysis_id", current["analysis_id"])
-            validate_link(connection, current["video_id"], analysis_id, setup)
+            validate_link(connection, current["video_id"], analysis_id, setup, member.id)
             symptoms, timestamp = updates.get("symptoms", json.loads(current["symptoms"])), db.now()
             connection.execute("UPDATE sessions SET setup=?,symptoms=?,analysis_id=?,updated_at=? WHERE id=?",
                                (db.encode(setup), db.encode(symptoms), analysis_id, timestamp, session_id))
             if analysis_id:
                 connection.execute("INSERT OR IGNORE INTO session_analyses VALUES (?,?,?)", (session_id, analysis_id, timestamp))
-            return session_public(connection, required(connection, "sessions", session_id))
+            return session_public(connection, required(connection, "sessions", session_id, member.id))
 
     @app.get("/sessions", response_model=SessionListResponse, response_model_exclude_unset=True)
-    def list_sessions(participant_id: str | None = None, date_from: date | None = None,
+    def list_sessions(date_from: date | None = None,
                       date_to: date | None = None, movement_id: str | None = None,
-                      limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
-        where, values = filters(participant_id, date_from, date_to, movement_id)
+                      limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                      member: CurrentMember = Depends(current_member)):
+        where, values = filters(member.id, date_from, date_to, movement_id)
         with db.reader(storage) as connection:
             total = connection.execute("SELECT count(*) FROM sessions" + where, values).fetchone()[0]
             rows = connection.execute("SELECT * FROM sessions" + where + " ORDER BY captured_at DESC,created_at DESC LIMIT ? OFFSET ?",
@@ -276,15 +316,15 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             return {"items": [session_public(connection, row) for row in rows], "total": total}
 
     @app.get("/sessions/{session_id}", response_model=SessionResponse, response_model_exclude_unset=True)
-    def get_session(session_id: str):
+    def get_session(session_id: str, member: CurrentMember = Depends(current_member)):
         with db.reader(storage) as connection:
-            return session_public(connection, required(connection, "sessions", session_id))
+            return session_public(connection, required(connection, "sessions", session_id, member.id))
 
     @app.get("/reports")
-    def report(participant_id: str, date_from: date | None = None, date_to: date | None = None,
-               format: str = Query("pdf", pattern="^(pdf|csv)$")):
+    def report(date_from: date | None = None, date_to: date | None = None,
+               format: str = Query("pdf", pattern="^(pdf|csv)$"), member: CurrentMember = Depends(current_member)):
         from backend.reports import export_csv, export_pdf
-        where, values = filters(participant_id, date_from, date_to, None)
+        where, values = filters(member.id, date_from, date_to, None)
         with db.reader(storage) as connection:
             rows = connection.execute("SELECT * FROM sessions" + where + " ORDER BY captured_at", values).fetchall()
             sessions = [session_public(connection, row) for row in rows]

@@ -83,10 +83,8 @@ export default function Record() {
     const analysisRequestId = draft.analysis?.status === 'failed' ? Crypto.randomUUID() : draft.analysisRequestId; await persist({ analysisRequestId }); const analysis = await startAnalysis(video.id, draft.setup, analysisRequestId); await persist({ analysis });
   });
   const save = () => void perform(async () => {
-    if (!draft.participantId.trim()) throw new Error('익명 참여자 ID를 입력해 주세요.');
     const input = snapshotSubmission<SessionInput>({
       request_id: draft.requestId,
-      participant_id: draft.participantId.trim(),
       captured_at: draft.capturedAt,
       movement_id: 'shoulder_flexion',
       setup: draft.setup,
@@ -127,8 +125,7 @@ export default function Record() {
 <Button title="같은 기록 저장 재시도" onPress={save} busy={busy} />
 </Card>}
     {draft.step === 1 && <View pointerEvents={locked || busy ? 'none' : 'auto'} style={{ gap: theme.space[18] }}>
-      <Card title="참여자·동작">
-<Field label="익명 참여자 ID" value={draft.participantId} onChangeText={participantId => update({ participantId })} autoCapitalize="none" />
+      <Card title="동작">
 <Text style={styles.heading}>{description?.name || '팔 앞으로 들기'}</Text>
 <Text style={styles.text}>{description?.description || '측면에서 팔을 앞으로 들어 올리는 움직임을 기록해요. 선택한 흉곽 표식 사용 여부에 따라 제공되는 지표가 달라져요.'}</Text>
 <Text style={styles.muted}>팔 옆으로 들기·목 돌리기는 준비 중이에요.</Text>

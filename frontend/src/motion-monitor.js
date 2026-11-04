@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -28,6 +28,7 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
+  Settings,
   Target,
   Video,
   X,
@@ -42,6 +43,8 @@ import { CapturePreview } from './components/CapturePreview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
 import { qualityReason } from './lib/quality-labels'
 import { useDraft } from './lib/draft'
+import { useAuth } from './lib/auth'
+import { AccountScreen } from './components/AccountScreens'
 import { useRecordSubmission } from './lib/useRecordSubmission'
 import { useSessionData, useMovementCatalog } from './lib/useSessionData'
 import { errorMessage, getSession, mediaUrl, query, shareDownload } from './lib/api'
@@ -51,6 +54,7 @@ import { theme, painTone } from './theme'
 import { GROUP_LABELS, regionLabel, selectedGroups } from './body-chart-data'
 
 const tones = theme.metric
+const AccountMenuContext = createContext(() => {})
 
 function MetricPill({ label, value, tone = 'brand' }) {
   const palette = ['—', '측정 불가', '미입력'].includes(value) ? tones.neutral : tones[tone]
@@ -63,7 +67,8 @@ function MetricPill({ label, value, tone = 'brand' }) {
 }
 
 function Header({ title, subtitle, onHelp, onBack, right }) {
-  const { draft } = useDraft()
+  const { user } = useAuth()
+  const openAccount = useContext(AccountMenuContext)
   return (
     <View style={s.header}>
       {onBack && (
@@ -72,7 +77,7 @@ function Header({ title, subtitle, onHelp, onBack, right }) {
         </Pressable>
       )}
       <View style={s.flex1}>
-        <Text style={s.brand}>참여자 {draft.participantId}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="내 계정 열기" onPress={openAccount} hitSlop={8}><Text style={s.brand}>{user?.nickname}</Text></Pressable>
         <Text style={s.title}>{title}</Text>
         <Text style={s.subtitle}>{subtitle}</Text>
       </View>
@@ -461,10 +466,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         {step === 1 && (
           <>
             <View>
-              <Text style={s.sectionLabel}>참여자 ID</Text>
-              <TextInput accessibilityLabel="참여자 ID" value={draft.participantId} editable={!blocked} autoCapitalize="none" maxLength={100} placeholder="영문·숫자·하이픈·밑줄" placeholderTextColor={theme.text.secondary} onChangeText={participantId => update({ participantId })} style={[s.notes, { minHeight: 48 }]} />
-              <Text style={s.cardSub}>같은 ID로 저장한 기록을 조회해요. 기존 기록이 있다면 그때 사용한 ID를 입력해 주세요.</Text>
-              <Text style={[s.sectionLabel, { marginTop: theme.space[12] }]}>기록 시각</Text>
+              <Text style={s.sectionLabel}>기록 시각</Text>
               <TextInput accessibilityLabel="시간대를 포함한 기록 시각" value={draft.capturedAt} editable={!blocked} autoCapitalize="none" onChangeText={capturedAt => update({ capturedAt })} style={[s.notes, { minHeight: 48 }]} />
               <Text style={s.cardSub}>기본값은 이번 기록·영상 선택 시각이에요. 과거 영상이면 촬영 시각과 시간대를 직접 입력해 주세요.</Text>
             </View>
@@ -637,6 +639,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
 const deltaColors = { arm_trunk_angle_deg: theme.data.trend.armText, trunk_tilt_deg: theme.data.trend.trunkText, head_trunk_angle_deg: theme.data.trend.trunkText }
 
 function DetailView({ record, records, catalog, source, onBack }) {
+  const { user } = useAuth()
   const [exportError, setExportError] = useState('')
   const [exporting, setExporting] = useState(false)
   const exportLock = useRef(false)
@@ -652,7 +655,7 @@ function DetailView({ record, records, catalog, source, onBack }) {
   return <View>
     <View style={[s.header, { alignItems: 'center', justifyContent: 'flex-start', gap: theme.space[12] }]}>
       <Pressable accessibilityLabel="기록으로 돌아가기" onPress={onBack} style={s.iconButton}><ArrowLeft size={18} color={theme.text.primary} /></Pressable>
-      <View style={s.flex1}><Text style={s.brand}>참여자 {record.participant_id} · 측정 리포트</Text><Text style={[s.title, { fontSize: theme.fontSize[20], marginTop: theme.space[0] }]}>{recordDate(record.captured_at)}</Text><Text style={s.cardSub}>{recordTime(record.captured_at)} · {movementLabel(record.movement_id, catalog)} · {record.setup.side === 'left' ? '왼팔' : '오른팔'}</Text></View>
+      <View style={s.flex1}><Text style={s.brand}>{user?.nickname} · 측정 리포트</Text><Text style={[s.title, { fontSize: theme.fontSize[20], marginTop: theme.space[0] }]}>{recordDate(record.captured_at)}</Text><Text style={s.cardSub}>{recordTime(record.captured_at)} · {movementLabel(record.movement_id, catalog)} · {record.setup.side === 'left' ? '왼팔' : '오른팔'}</Text></View>
     </View>
     <View style={s.main}>
       <DataNotice source={source} />
@@ -715,7 +718,8 @@ function DetailView({ record, records, catalog, source, onBack }) {
   </View>
 }
 
-function Records({ onOpen, source, participantId, catalog }) {
+function Records({ onOpen, source, catalog }) {
+  const openAccount = useContext(AccountMenuContext)
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
   const exportLock = useRef(false)
@@ -723,15 +727,18 @@ function Records({ onOpen, source, participantId, catalog }) {
   const download = async format => {
     if (exportLock.current) return
     exportLock.current = true; setExporting(true); setError('')
-    try { await shareDownload(`/reports?${query({ participant_id: participantId, format })}`, format) }
+    try { await shareDownload(`/reports?${query({ format })}`, format) }
     catch (reason) { setError(errorMessage(reason)) }
     finally { exportLock.current = false; setExporting(false) }
   }
   return <View>
     <Header title="내 기록" subtitle="지금까지의 움직임 기록을 한곳에서 볼 수 있어요." right={
-      <Pressable disabled={exporting || !records.length} onPress={() => Alert.alert('보고서 내보내기', '현재 참여자의 저장된 기록을 내보내요.', [
+      <View style={{ gap: theme.space[8], alignItems: 'stretch' }}>
+      <Pressable disabled={exporting || !records.length} onPress={() => Alert.alert('보고서 내보내기', '내 계정에 저장된 기록을 내보내요.', [
         { text: 'CSV', onPress: () => void download('csv') }, { text: 'PDF', onPress: () => void download('pdf') }, { text: '취소', style: 'cancel' },
       ])} style={[s.exportButton, s.shadowSm, (exporting || !records.length) && { opacity: 0.4 }]}><FileDown size={15} color={theme.text.secondary} /><Text style={s.exportText}>{exporting ? '내보내는 중' : '보고서 내보내기'}</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="설정" onPress={openAccount} style={[s.exportButton, s.shadowSm]}><Settings size={15} color={theme.text.secondary} /><Text style={s.exportText}>설정</Text></Pressable>
+      </View>
     } />
     <View style={[s.main, { gap: theme.space[12] }]}>
       <DataNotice source={source} />
@@ -788,17 +795,18 @@ function BottomNav({ tab, setTab }) {
 }
 
 export default function MotionMonitor() {
+  const [accountOpen, setAccountOpen] = useState(false)
   const [tab, setTab] = useState('dashboard')
   const [detail, setDetail] = useState(null)
   const [detailError, setDetailError] = useState('')
-  const { draft, ready } = useDraft()
-  const participantId = draft.participantId.trim()
-  const source = useSessionData(participantId, ready && tab !== 'record')
+  const { ready } = useDraft()
+  const source = useSessionData(ready && tab !== 'record')
   const catalogState = useMovementCatalog()
   const listed = detail ? source.items.find(item => item.id === detail.id) : null
   const revision = item => Math.max(Date.parse(item?.updated_at ?? '') || 0, Date.parse(item?.analysis?.updated_at ?? '') || 0)
   const selectedRecord = detail && (!listed || revision(detail) > revision(listed)) ? detail : listed
   const opened = useRef(0)
+  useEffect(() => () => { opened.current += 1 }, [])
   const openRecord = record => {
     setDetail(record)
     setDetailError('')
@@ -813,11 +821,12 @@ export default function MotionMonitor() {
       ? <Dashboard source={source} catalog={catalogState.catalog} onRecord={() => setTab('record')} />
       : tab === 'record'
         ? <RecordFlow catalogState={catalogState} onSaved={record => { opened.current += 1; setTab('records'); setDetail(record); setDetailError(''); source.refresh() }} onBack={() => { setTab('dashboard'); source.refresh() }} />
-        : <Records source={source} participantId={participantId} catalog={catalogState.catalog} onOpen={openRecord} />
-  return <SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
+        : <Records source={source} catalog={catalogState.catalog} onOpen={openRecord} />
+  return <AccountMenuContext.Provider value={() => setAccountOpen(true)}><SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
     <ScrollView key={detail ? detail.id : tab} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>{content}</ScrollView>
     {!detail && tab !== 'record' && <BottomNav tab={tab} setTab={setTab} />}
-  </SafeAreaView>
+    {accountOpen && <AccountScreen onBack={() => setAccountOpen(false)} />}
+  </SafeAreaView></AccountMenuContext.Provider>
 }
 
 const s = StyleSheet.create({

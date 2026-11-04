@@ -1,40 +1,138 @@
-import Constants from 'expo-constants';
-import { Platform } from 'react-native';
 import * as FS from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as Crypto from 'expo-crypto';
-import type { Analysis, LocalVideo, Movements, Session, SessionInput, Setup, Video } from './types';
-const host = Constants.expoConfig?.hostUri?.split(':')[0];
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL || `http://${host || (Platform.OS === 'android' ? '10.0.2.2' : '127.0.0.1')}:8000`).replace(/\/$/, '');
-export const mediaUrl = (path: string) => /^https?:\/\//.test(path) ? path : `${API_URL}${path.startsWith('/') ? '' : '/'}${path}`;
+import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, registerCancellation, reportUnauthorized, SessionChangedError } from './auth-session';
+import { isLocalMedia, memberScope, ownedApiUrl } from './auth-scope';
+import type { Analysis, AuthResult, LocalVideo, Member, Movements, Session, SessionInput, Setup, Video } from './types';
+
+// Every team client explicitly selects the same backend. Metro/tunnel addresses
+// must never silently select a different database.
+export const API_URL = (process.env.EXPO_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
+export const mediaUrl = (path: string) => {
+  if (!API_URL) throw new Error('서버 주소가 설정되지 않았어요. frontend/.env에 EXPO_PUBLIC_API_URL을 설정하고 Expo를 다시 시작해 주세요.');
+  return ownedApiUrl(API_URL, /^https?:\/\//i.test(path) ? path : `${API_URL}/${path.replace(/^\/+/, '')}`);
+};
 export class ApiError extends Error { constructor(message: string, public status: number) { super(message); this.name = 'ApiError'; } }
-export function errorMessage(e: unknown) { return e instanceof Error ? e.message : '요청을 완료하지 못했어요.'; }
-function detail(body: unknown) { const d = (body as { detail?: unknown })?.detail; return typeof d === 'string' ? d : d ? JSON.stringify(d) : '서버가 요청을 처리하지 못했어요.'; }
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 20000);
-  try { const response = await fetch(`${API_URL}${path}`, { ...init, signal: controller.signal, headers: { 'Content-Type': 'application/json', ...init?.headers } }); const body = await response.json(); if (!response.ok) throw new ApiError(detail(body), response.status); return body as T; }
-  catch (e) { if (e instanceof TypeError || (e instanceof Error && e.name === 'AbortError')) throw new Error(`서버에 연결할 수 없어요. 백엔드 주소와 연결을 확인해 주세요. (${API_URL})`); throw e; }
-  finally { clearTimeout(timer); }
+export function errorMessage(error: unknown) { return error instanceof Error ? error.message : '요청을 완료하지 못했어요.'; }
+function detail(body: unknown) {
+  const value = (body as { detail?: unknown })?.detail;
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(item => typeof item?.msg === 'string' ? item.msg : '입력값을 확인해 주세요.').join('\n');
+  return '서버가 요청을 처리하지 못했어요.';
 }
-export const getMovements = () => request<Movements>('/movements');
+
+/** Bearer credentials never accompany external media URLs. Local drafts stay local. */
+export function authenticatedMediaSource(uri: string): { uri: string; headers?: Record<string, string> } {
+  if (isLocalMedia(uri)) return { uri };
+  const lease = getAuthLease();
+  if (!lease.token) throw new ApiError('로그인이 필요해요.', 401);
+  return { uri: mediaUrl(uri), headers: { Authorization: `Bearer ${lease.token}` } };
+}
+
+type RequestOptions = { authenticated?: boolean; token?: string; detached?: boolean };
+async function request<T>(path: string, init?: RequestInit, options: RequestOptions = {}): Promise<T> {
+  const authenticated = options.authenticated !== false;
+  const lease = getAuthLease();
+  const token = options.token ?? (authenticated ? lease.token : null);
+  if (authenticated && !token) throw new ApiError('로그인이 필요해요.', 401);
+  const controller = new AbortController();
+  const unregister = options.detached ? () => {} : registerCancellation(() => controller.abort());
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const headers = new Headers(init?.headers);
+    headers.set('Content-Type', 'application/json');
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const response = await fetch(mediaUrl(path), { ...init, headers, signal: controller.signal, redirect: 'error', cache: 'no-store' });
+    if (authenticated) assertAuthLease(lease);
+    const body: unknown = response.status === 204 ? undefined : await response.json();
+    if (authenticated) assertAuthLease(lease);
+    if (!response.ok) {
+      if (authenticated && response.status === 401) reportUnauthorized(lease);
+      throw new ApiError(detail(body), response.status);
+    }
+    return body as T;
+  } catch (error) {
+    if (authenticated && !isAuthLeaseCurrent(lease) && !(error instanceof ApiError && error.status === 401)) throw new SessionChangedError();
+    if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
+      throw new Error(`서버에 연결할 수 없어요. 백엔드 주소와 연결을 확인해 주세요. (${API_URL})`);
+    }
+    throw error;
+  } finally { clearTimeout(timeout); unregister(); }
+}
+
+export const loginMember = (email: string, password: string) => request<AuthResult>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, { authenticated: false });
+export const registerMember = (email: string, password: string, nickname: string) => request<AuthResult>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, nickname }) }, { authenticated: false });
+export const getCurrentMember = () => request<Member>('/auth/me');
+export const patchCurrentMember = (nickname: string) => request<Member>('/auth/me', { method: 'PATCH', body: JSON.stringify({ nickname }) });
+export const changeMemberPassword = (current_password: string, new_password: string) => request<void>('/auth/change-password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) });
+// Polling may receive 401 as soon as the account is deleted. Let this explicit
+// destructive request finish so local cleanup can follow a confirmed success.
+export const withdrawMember = (current_password: string, token: string) => request<void>('/auth/me', { method: 'DELETE', body: JSON.stringify({ current_password }) }, { authenticated: false, token, detached: true });
+// An old, already signed-out session can only be used for revocation.
+export const revokeSession = (token: string) => request<void>('/auth/logout', { method: 'POST' }, { authenticated: false, token, detached: true });
+export const getMovements = () => request<Movements>('/movements', undefined, { authenticated: false });
 export const getAnalysis = (id: string) => request<Analysis>(`/analyses/${encodeURIComponent(id)}`);
 export const startAnalysis = (video_id: string, setup: Setup, request_id: string) => request<Analysis>('/analyses', { method: 'POST', body: JSON.stringify({ video_id, setup, request_id }) });
 export const saveSession = (body: SessionInput) => request<Session>('/sessions', { method: 'POST', body: JSON.stringify(body) });
 export const getSession = (id: string) => request<Session>(`/sessions/${encodeURIComponent(id)}`);
 export const patchSession = (id: string, analysis_id: string) => request<Session>(`/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ analysis_id }) });
-export function query(filters: Record<string, string | number | undefined>) { return Object.entries(filters).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&'); }
-export const listSessions = (filters: Record<string, string | number | undefined>) => request<{ items: Session[]; total: number }>(`/sessions?${query(filters)}`);
+export function query(filters: Record<string, string | number | undefined>) {
+  return Object.entries(filters).filter(([key, value]) => key !== 'participant_id' && value !== undefined && value !== '').map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`).join('&');
+}
+export const listSessions = (filters: Record<string, string | number | undefined> = {}) => request<{ items: Session[]; total: number }>(`/sessions?${query(filters)}`);
+
 export async function uploadVideo(file: LocalVideo, onProgress: (percent: number) => void): Promise<Video> {
-  const task = FS.createUploadTask(`${API_URL}/videos`, file.uri, { httpMethod: 'POST', uploadType: FS.FileSystemUploadType.MULTIPART, fieldName: 'file', mimeType: file.mimeType, parameters: { request_id: file.requestId, original_filename: file.name } }, progress => { if (progress.totalBytesExpectedToSend > 0) onProgress(Math.min(100, Math.round(100 * progress.totalBytesSent / progress.totalBytesExpectedToSend))); });
-  const timeout = setTimeout(() => { void task.cancelAsync().catch(() => {}); }, 10 * 60 * 1000);
-  try { const response = await task.uploadAsync(); if (!response) throw new Error('업로드가 중단됐어요. 선택한 파일로 다시 시도할 수 있어요.'); let body; try { body = JSON.parse(response.body); } catch { throw new Error('서버 응답을 읽지 못했어요. 다시 시도해 주세요.'); } if (response.status < 200 || response.status >= 300) throw new Error(detail(body)); return body as Video; }
-  finally { clearTimeout(timeout); }
+  const lease = getAuthLease();
+  if (!lease.token) throw new ApiError('로그인이 필요해요.', 401);
+  const task = FS.createUploadTask(mediaUrl('/videos'), file.uri, {
+    httpMethod: 'POST', uploadType: FS.FileSystemUploadType.MULTIPART, fieldName: 'file', mimeType: file.mimeType,
+    parameters: { request_id: file.requestId, original_filename: file.name }, headers: { Authorization: `Bearer ${lease.token}` },
+  }, progress => {
+    if (isAuthLeaseCurrent(lease) && progress.totalBytesExpectedToSend > 0) onProgress(Math.min(100, Math.round(100 * progress.totalBytesSent / progress.totalBytesExpectedToSend)));
+  });
+  const cancel = () => { void task.cancelAsync().catch(() => {}); };
+  const unregister = registerCancellation(cancel);
+  const timeout = setTimeout(cancel, 10 * 60 * 1000);
+  try {
+    const response = await task.uploadAsync();
+    assertAuthLease(lease);
+    if (!response) throw new Error('업로드가 중단됐어요. 선택한 파일로 다시 시도할 수 있어요.');
+    let body: unknown;
+    try { body = JSON.parse(response.body); } catch { throw new Error('서버 응답을 읽지 못했어요. 다시 시도해 주세요.'); }
+    if (response.status < 200 || response.status >= 300) {
+      if (response.status === 401) reportUnauthorized(lease);
+      throw new ApiError(detail(body), response.status);
+    }
+    return body as Video;
+  } finally { clearTimeout(timeout); unregister(); }
+}
+
+function reportFolder(userId: string) {
+  if (!FS.cacheDirectory) throw new Error('파일 저장소를 사용할 수 없어요.');
+  return `${FS.cacheDirectory}member-reports/${memberScope(API_URL, userId)}/`;
+}
+export async function clearMemberTemporaryFiles(userId: string) {
+  await FS.deleteAsync(reportFolder(userId), { idempotent: true });
 }
 export async function shareDownload(path: string, extension: 'csv' | 'pdf') {
-  if (!FS.cacheDirectory) throw new Error('파일 저장소를 사용할 수 없어요.');
-  const file = `${FS.cacheDirectory}team5-${Crypto.randomUUID()}.${extension}`;
-  const response = await FS.downloadAsync(mediaUrl(path), file);
-  if (response.status !== 200) { await FS.deleteAsync(file, { idempotent: true }); throw new Error('보고서를 다운로드하지 못했어요.'); }
-  if (!await Sharing.isAvailableAsync()) throw new Error('이 기기에서 파일 공유를 사용할 수 없어요.');
-  await Sharing.shareAsync(file, { mimeType: extension === 'pdf' ? 'application/pdf' : 'text/csv', dialogTitle: '기록 보고서 저장·공유' });
+  const lease = getAuthLease();
+  if (!lease.token || !lease.userId) throw new ApiError('로그인이 필요해요.', 401);
+  const folder = reportFolder(lease.userId);
+  await FS.makeDirectoryAsync(folder, { intermediates: true });
+  assertAuthLease(lease);
+  const file = `${folder}${Crypto.randomUUID()}.${extension}`;
+  const task = FS.createDownloadResumable(mediaUrl(path), file, { headers: { Authorization: `Bearer ${lease.token}` } });
+  const unregister = registerCancellation(() => { void task.pauseAsync().catch(() => {}); });
+  try {
+    const response = await task.downloadAsync();
+    assertAuthLease(lease);
+    if (!response || response.status !== 200) {
+      if (response?.status === 401) reportUnauthorized(lease);
+      throw new ApiError('보고서를 다운로드하지 못했어요.', response?.status ?? 0);
+    }
+    const available = await Sharing.isAvailableAsync();
+    assertAuthLease(lease);
+    if (!available) throw new Error('이 기기에서 파일 공유를 사용할 수 없어요.');
+    await Sharing.shareAsync(file, { mimeType: extension === 'pdf' ? 'application/pdf' : 'text/csv', dialogTitle: '기록 보고서 저장·공유' });
+  } finally { unregister(); await FS.deleteAsync(file, { idempotent: true }).catch(() => {}); }
 }
