@@ -11,6 +11,7 @@ __pycache__/
 .ipynb_checkpoints/
 .vscode/
 .env
+.env.server
 
 # frontend
 node_modules/
