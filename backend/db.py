@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import fcntl
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +29,27 @@ def initialize(data_dir: Path) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     for name in ("videos", "analyses", "incoming"):
         (data_dir / name).mkdir(exist_ok=True)
+    # API and worker may start together. Serialize schema changes, not normal jobs.
+    with (data_dir / "migration.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _initialize_locked(data_dir)
+
+
+def _initialize_locked(data_dir: Path) -> None:
     with closing(connect(data_dir)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        migrated = "schema_migrations" in tables and connection.execute(
+            "SELECT 1 FROM schema_migrations WHERE version=1").fetchone() is not None
+        if tables and not migrated:
+            # The online backup API includes committed WAL contents. Never copy
+            # app.sqlite3 alone or invoke backup while holding our write transaction.
+            backups = data_dir / "backups"
+            backups.mkdir(exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            destination = backups / f"before-member-auth-v1-{stamp}.sqlite3"
+            with closing(sqlite3.connect(destination)) as backup:
+                connection.backup(backup)
+            destination.chmod(0o600)
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -63,10 +84,37 @@ def initialize(data_dir: Path) -> None:
             for statement in schema.split(";"):
                 if statement.strip():
                     connection.execute(statement)
+            _migrate_member_auth(connection)
             connection.commit()
         except BaseException:
             connection.rollback()
             raise
+
+
+def _migrate_member_auth(connection) -> None:
+    connection.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)""")
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE version=1").fetchone():
+        return
+    connection.execute("""CREATE TABLE users (
+        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        nickname TEXT NOT NULL, password_hash TEXT NOT NULL,
+        participant_id TEXT NOT NULL UNIQUE REFERENCES participants(id),
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+    connection.execute("""CREATE TABLE auth_sessions (
+        token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+        created_at REAL NOT NULL, expires_at REAL NOT NULL, revoked_at REAL)""")
+    connection.execute("CREATE INDEX auth_sessions_user ON auth_sessions(user_id)")
+    connection.execute("""CREATE TABLE auth_attempts (
+        id TEXT NOT NULL, kind TEXT NOT NULL, bucket TEXT NOT NULL, occurred_at REAL NOT NULL)""")
+    connection.execute("CREATE INDEX auth_attempts_lookup ON auth_attempts(kind,bucket,occurred_at)")
+    # Existing rows deliberately remain unowned. No participant-id guessing or
+    # association with the first registered member is performed.
+    connection.execute("ALTER TABLE videos ADD COLUMN owner_user_id TEXT REFERENCES users(id)")
+    connection.execute("ALTER TABLE sessions ADD COLUMN owner_user_id TEXT REFERENCES users(id)")
+    connection.execute("CREATE INDEX videos_owner ON videos(owner_user_id)")
+    connection.execute("CREATE INDEX sessions_owner_date ON sessions(owner_user_id,captured_at)")
+    connection.execute("INSERT INTO schema_migrations VALUES (1,?,?)", ("member-auth-and-ownership", now()))
 
 
 def _archive_empty_legacy(connection) -> None:

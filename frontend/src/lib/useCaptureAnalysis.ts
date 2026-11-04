@@ -4,17 +4,21 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 import { API_URL, errorMessage, getAnalysis, startAnalysis, uploadVideo } from './api';
 import { preserveVideo } from './video-file';
-import { createWriteQueue } from './recording-helpers';
+import { useAuth } from './auth';
+import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
+import { memberWriteQueue } from './member-storage';
 import type { Analysis, Draft, LocalVideo, Setup, Side, Video } from './types';
 
 type Asset = { uri: string; name: string; size?: number; mimeType?: string };
 export type Capture = { file: LocalVideo; setup: Setup; video: Video | null; analysis: Analysis | null; requestId: string };
-const KEY = 'team5-capture-analysis-v1';
-// Serialize writes across leaving and reopening the original recording screen.
-const enqueueWrite = createWriteQueue();
 
 /** Data connection for the original RecordFlow; it does not replace navigation or screens. */
 export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null) {
+  const { scopeKey } = useAuth();
+  if (!scopeKey) throw new Error('회원 로그인 후 촬영할 수 있어요.');
+  const key = `team5-member-capture-analysis-v1.${scopeKey}`;
+  const enqueueWrite = memberWriteQueue(key);
+  const lease = useRef(getAuthLease()).current;
   const [capture, setCapture] = useState<Capture | null>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -28,21 +32,24 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
   const restoreRef = useRef(restoredDraft);
   restoreRef.current = restoredDraft;
   const restorationReady = restoredDraft !== null;
+  const active = () => mounted.current && isAuthLeaseCurrent(lease);
+  const assertActive = () => { assertAuthLease(lease); if (!mounted.current) throw new SessionChangedError(); };
 
   const persist = async (next: Capture) => {
-    if (!mounted.current || clearing.current) return;
+    assertActive();
+    if (clearing.current) return;
     current.current = next;
     setCapture(next);
-    await enqueueWrite(() => AsyncStorage.setItem(KEY, JSON.stringify(next)));
+    await enqueueWrite(() => AsyncStorage.setItem(key, JSON.stringify(next)));
   };
 
   useEffect(() => {
     if (!restorationReady) return;
     mounted.current = true;
-    void enqueueWrite(async () => {}).then(() => AsyncStorage.getItem(KEY)).then(async value => {
-      if (!mounted.current) return;
+    void enqueueWrite(async () => {}).then(() => AsyncStorage.getItem(key)).then(async value => {
+      if (!active()) return;
       if (!value) {
-        // Preserve media from the older unified draft when no active capture exists.
+        // Restore only this member's unified draft; never import anonymous drafts.
         const previous = restoreRef.current;
         if (previous?.localVideo) await persist({
           file: previous.localVideo, video: previous.video, analysis: previous.analysis,
@@ -57,33 +64,37 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
       current.current = parsed;
       setCapture(parsed);
     }).catch(() => {
-      if (mounted.current) setError('이전 촬영 정보를 불러오지 못했어요. 영상을 다시 선택해 주세요.');
-    }).finally(() => { if (mounted.current) setReady(true); });
+      if (active()) setError('이전 촬영 정보를 불러오지 못했어요. 영상을 다시 선택해 주세요.');
+    }).finally(() => { if (active()) setReady(true); });
     return () => { mounted.current = false; };
-  }, [restorationReady]);
+  // The authenticated owner remounts this hook when scopeKey changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restorationReady, key]);
 
   const run = async () => {
+    assertActive();
     let item = current.current;
     if (!item) return;
     // Retry must also durably retain the upload ID before any network request.
     await persist(item);
-    if (!mounted.current) return;
+    assertActive();
     if (!item.video) {
-      if (mounted.current) { setPhase('uploading'); setProgress(0); }
+      if (active()) { setPhase('uploading'); setProgress(0); }
       const video = await uploadVideo(item.file, percent => {
-        if (mounted.current) { setProgress(percent); setPhase(percent >= 100 ? 'validating' : 'uploading'); }
+        if (active()) { setProgress(percent); setPhase(percent >= 100 ? 'validating' : 'uploading'); }
       });
-      if (!mounted.current) return;
+      assertActive();
       item = { ...item, video };
       await persist(item);
     }
-    if (mounted.current) setPhase('requesting');
+    assertActive();
+    setPhase('requesting');
     if (item.analysis?.status === 'failed') {
       item = { ...item, analysis: null, requestId: Crypto.randomUUID() };
     }
     // Retain exactly this request ID if the HTTP response is lost.
     await persist(item);
-    if (!mounted.current) return;
+    assertActive();
     if (!item.analysis) {
       const analysis = await startAnalysis(item.video!.id, item.setup, item.requestId);
       await persist({ ...item, analysis });
@@ -91,24 +102,24 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
   };
 
   const perform = async (action: () => Promise<void>) => {
-    if (locked.current || !ready || paused || clearing.current) return false;
+    if (!active() || locked.current || !ready || paused || clearing.current) return false;
     locked.current = true;
     setBusy(true);
     setError('');
     try { await action(); return true; }
     catch (e) {
-      if (mounted.current) setError(`${errorMessage(e)}\n서버 주소: ${API_URL}`);
+      if (active()) setError(`${errorMessage(e)}\n서버 주소: ${API_URL}`);
       return false;
     } finally {
       locked.current = false;
-      if (mounted.current) { setBusy(false); setPhase(''); }
+      if (active()) { setBusy(false); setPhase(''); }
     }
   };
 
   const select = (asset: Asset, side: Side, facing: Side, analyze = true, setup?: Setup) => perform(async () => {
     setPhase('preparing');
     const file = await preserveVideo(asset);
-    if (!mounted.current) return;
+    assertActive();
     await persist({ file, video: null, analysis: null, requestId: Crypto.randomUUID(), setup: setup ?? {
       side, facing_direction: facing, reference_mode: 'none', lens_height_cm: null, distance_cm: null,
       tripod_used: false, side_view_confirmed: false, level_confirmed: false,
@@ -123,31 +134,34 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     let disposed = false;
     let polling = false;
     const poll = async () => {
-      if (disposed || polling || locked.current || AppState.currentState !== 'active') return;
+      if (disposed || !active() || polling || locked.current || AppState.currentState !== 'active') return;
       polling = true;
       try {
         const analysis = await getAnalysis(id);
         const item = current.current;
-        if (!disposed && AppState.currentState === 'active' && item?.analysis?.id === id) {
+        if (!disposed && active() && AppState.currentState === 'active' && item?.analysis?.id === id) {
           await persist({ ...item, analysis });
-          if (mounted.current) setError('');
+          if (active()) setError('');
         }
-      } catch (e) { if (!disposed && mounted.current) setError(errorMessage(e)); }
+      } catch (e) { if (!disposed && active()) setError(errorMessage(e)); }
       finally { polling = false; }
     };
     void poll();
     const timer = setInterval(() => void poll(), 2000);
     const listener = AppState.addEventListener('change', state => { if (state === 'active') void poll(); });
     return () => { disposed = true; clearInterval(timer); listener.remove(); };
-  }, [capture?.analysis?.id, capture?.analysis?.status, paused]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capture?.analysis?.id, capture?.analysis?.status, paused, key]);
 
   const clear = async () => {
+    assertActive();
     if (locked.current || clearing.current) throw new Error('영상 처리가 끝난 뒤 다시 시도해 주세요.');
     clearing.current = true;
     try {
-      await enqueueWrite(() => AsyncStorage.removeItem(KEY));
+      await enqueueWrite(() => AsyncStorage.removeItem(key));
+      assertActive();
       current.current = null;
-      if (mounted.current) { setCapture(null); setError(''); }
+      if (active()) { setCapture(null); setError(''); }
     } finally { clearing.current = false; }
   };
 

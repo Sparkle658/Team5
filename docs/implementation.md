@@ -2,6 +2,8 @@
 
 > 현재 실행 경로는 기존 `App.js` → `motion-monitor.js`입니다. 기존 대시보드·내 기록·탭 아이콘을 유지합니다. 아래 초기 구현 설명 뒤에 실제 메인 화면 연결과 상체 v2 변경 이력이 이어집니다. 최신 촬영 기준은 `docs/protocol.md`와 맨 아래 **상체 v2 촬영·분석** 절을 따릅니다. 사용하지 않는 Router 페이지를 이번 변경으로 활성화하지 않습니다.
 
+회원 기능 추가 후에는 `App.js`의 인증 화면을 거쳐 같은 메인 화면으로 이동합니다. 촬영 시 참여자 ID 입력은 없으며 영상·분석·증상·보고서는 로그인한 회원에게 연결됩니다. 인증 API, 기존 익명 자료 보존, 초안 분리와 운영자 복구는 [회원 기능 안내](member-auth.md)를 참고하세요.
+
 ## 기존 촬영 화면의 분석 연결
 
 - `src/lib/useCaptureAnalysis.ts`에서 `POST /videos` → `POST /analyses` → `GET /analyses/{id}`를 연결합니다.
@@ -34,10 +36,12 @@ Expo 58 앱의 색상·카드·신체 부위 그림·슬라이더를 재사용�
 | GET /analyses/{id} | queued/processing/completed/failed, 진행률, 결과/실패 이유 |
 | POST /sessions | 증상, 선택적 영상/분석 연결 저장 |
 | PATCH /sessions/{id} | 증상 또는 분석 연결 갱신; 과거 연결 이력 보존 |
-| GET /sessions | participant_id/date_from/date_to/movement_id/limit/offset 필터 |
+| GET /sessions | 현재 회원의 기록, date_from/date_to/movement_id/limit/offset 필터 |
 | GET /sessions/{id} | 상세, 영상, 현재 분석, 분석 이력, 비교 키 |
-| GET /reports | participant_id/date_from/date_to/format=pdf 또는 csv |
+| GET /reports | 현재 회원의 기록, date_from/date_to/format=pdf 또는 csv |
 | GET /analyses/{id}/frames.csv | 분석 완료 후 프레임 원시/평활화 지표 |
+
+`/health`, `/movements` 외 위 기록 API에는 Bearer 인증이 필요합니다. 기록 생성에서 `participant_id`와 `owner_user_id`를 받지 않으며 서버가 현재 회원으로 소유권을 정합니다. 다른 회원의 영상·분석·기록 ID를 사용하면 404를 반환합니다.
 
 `setup`: side, facing_direction, reference_mode, lens_height_cm, distance_cm, tripod_used, side_view_confirmed, level_confirmed, lighting, clothing, notes. `reference_mode`는 `none` 또는 `aruco_pair`이며 생략 시 `none`입니다. 높이/거리는 선택 입력이며 사용자 확인과 실제 영상 측정값은 구별합니다.
 
@@ -80,7 +84,7 @@ Expo 58 앱의 색상·카드·신체 부위 그림·슬라이더를 재사용�
 | 분석 | 정상/귀 가림/다중 인물/기준 자세 생략/불완전 반복 | 지표별 품질·제한 사유, 결측을 0으로 처리하지 않음 |
 | 재시작 | 분석 도중 작업자 종료/재시작 | 대기 작업 복구 |
 | 재분석 | 같은 영상의 재분석 | 새 ID, 과거 결과 이력 보존 |
-| 기록 | 다른 참여자/기간 필터, 빈 목록 | 실제 DB 자료만 표시 |
+| 기록 | A/B 계정 전환, 기간 필터, 빈 목록 | 로그인한 회원의 DB 자료만 표시 |
 | 보고서 | 앱·PDF·CSV의 같은 기록 비교 | 수치/단위/조건/결측 일치, 한글 표시 |
 
 ## 코드 검사 명령 — 사용자가 실행

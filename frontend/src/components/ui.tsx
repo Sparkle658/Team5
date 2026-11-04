@@ -1,11 +1,12 @@
 import { theme } from '../theme';
-import { useEffect, type PropsWithChildren } from 'react';
+import { useEffect, useMemo, type PropsWithChildren } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import type { Analysis } from '../lib/types';
 import { qualityReason } from '../lib/quality-labels';
 import { formatMetric, metricLabel, metricNames } from '../lib/measurement-display';
+import { authenticatedMediaSource } from '../lib/api';
 export const styles = StyleSheet.create({ row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[10], alignItems: 'center' }, text: { color: theme.text.primary, fontSize: theme.fontSize[15], lineHeight: theme.lineHeight[23] }, muted: { color: theme.text.secondary, fontSize: theme.fontSize[13], lineHeight: theme.lineHeight[20] }, heading: { fontSize: theme.fontSize[19], fontWeight: theme.fontWeight[700], color: theme.text.primary }, label: { fontWeight: theme.fontWeight[600], color: theme.text.primary, marginBottom: theme.space[6], fontSize: theme.fontSize[14] }, input: { borderWidth: 1, borderColor: theme.border.control, borderRadius: theme.radius[12], backgroundColor: theme.surface.card, padding: theme.space[12], fontSize: theme.fontSize[15], color: theme.text.primary, minHeight: 48 }, card: { padding: theme.space[18], backgroundColor: theme.surface.card, borderRadius: theme.radius[20], borderWidth: 1, borderColor: theme.border.divider, gap: theme.space[12] }, error: { color: theme.feedback.error.color, lineHeight: theme.lineHeight[22], fontSize: theme.fontSize[14] }, pill: { borderRadius: theme.radius[20], paddingVertical: theme.space[9], paddingHorizontal: theme.space[14], borderWidth: 1, borderColor: theme.border.control }, activePill: { backgroundColor: theme.action.soft, borderColor: theme.action.primary } });
 export function Page({ title, subtitle, children }: PropsWithChildren<{ title: string; subtitle?: string }>) { return <SafeAreaView style={{ flex: 1, backgroundColor: theme.surface.page }} edges={['top', 'left', 'right']}>
 <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -31,7 +32,8 @@ export function CheckRow({ label, value, onChange, disabled }: { label: string; 
 </Pressable>; }
 export function ErrorText({ message }: { message: string }) { return message ? <Text accessibilityRole="alert" style={styles.error}>{message}</Text> : null; }
 export function VideoPreview({ uri, onDuration, onError }: { uri: string; onDuration?: (duration: number) => void; onError?: (error: string) => void }) {
-  const player = useVideoPlayer(uri, p => { p.loop = false; });
+  const source = useMemo(() => ({ ...authenticatedMediaSource(uri), useCaching: false }), [uri]);
+  const player = useVideoPlayer(source, p => { p.loop = false; });
   useEffect(() => { const loaded = player.addListener('sourceLoad', e => onDuration?.(e.duration)); const failed = player.addListener('statusChange', e => { if (e.status === 'error') onError?.(e.error?.message || '이 영상을 재생할 수 없어요.'); }); if (player.duration > 0) onDuration?.(player.duration); if (player.status === 'error') onError?.('이 영상을 재생할 수 없어요. 다른 영상을 선택해 주세요.'); return () => { loaded.remove(); failed.remove(); }; }, [player, onDuration, onError]);
   return <VideoView player={player} style={{ width: '100%', height: 300, backgroundColor: theme.camera.background, borderRadius: theme.radius[16] }} contentFit="contain" nativeControls />;
 }
