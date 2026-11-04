@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import logging
 import shutil
@@ -13,7 +12,25 @@ from backend import db
 from backend.schemas import AnalysisMetrics
 from backend.settings import DATA_DIR
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
+
 log = logging.getLogger("team5.worker")
+
+
+def lock_exclusive(lock) -> None:
+    """Raise BlockingIOError when another worker holds the lock (macOS/Linux: flock, Windows: msvcrt)."""
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    lock.seek(0)
+    try:
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError as exc:
+        raise BlockingIOError from exc
 
 
 def recover_interrupted(data_dir: Path) -> None:
@@ -96,7 +113,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with (data_dir / "worker.lock").open("a+") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive(lock)
         except BlockingIOError:
             raise SystemExit("이미 같은 저장소의 분석 작업자가 실행 중입니다.")
         recover_interrupted(data_dir)

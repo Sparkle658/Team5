@@ -71,6 +71,44 @@ Expo 연결에 터널이 필요한 경우 `npx expo start --tunnel ngrok --clear
 
 네이티브 카메라·파일·공유 기능을 사용하는 모바일 구현입니다. `npm run web`은 네이티브 전체 기능의 대체 실행 환경이 아닙니다.
 
+## Windows에서 실행
+
+위 맥 명령과 순서는 같고 경로만 다릅니다. Windows 가상환경의 파이썬은 `.venv/bin/python`이 아니라 `.venv\Scripts\python`입니다. PowerShell 또는 VS Code 터미널에서 `Team5` 폴더 기준으로 실행합니다.
+
+최초 준비:
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[backend,dev]"
+winget install --id Gyan.FFmpeg -e
+.venv\Scripts\python -m analysis.setup_models
+cd frontend
+npm install
+```
+
+FFmpeg 설치 후에는 열려 있던 터미널(VS Code 포함)을 모두 닫고 새로 열어야 `ffmpeg`·`ffprobe`를 찾습니다. `ffprobe -version`으로 확인합니다.
+
+실행 — 터미널 3개:
+
+```powershell
+# 1. 프런트엔드 (Team5\frontend)
+npm start -- --lan --clear
+
+# 2. 백엔드 (Team5)
+.venv\Scripts\python -m uvicorn backend.main:app --reload --reload-dir backend --reload-dir analysis --host 0.0.0.0 --port 8000
+
+# 3. 분석 작업자 (Team5)
+.venv\Scripts\python -m backend.worker
+```
+
+폰에서 실행할 때는 `ipconfig`의 IPv4 주소로 `frontend/.env`에 `EXPO_PUBLIC_API_URL=http://현재_PC_IP:8000`을 설정합니다. 폰 브라우저에서 `/health`가 열리지 않으면 Windows 방화벽에서 Python의 개인 네트워크 접근을 허용합니다.
+
+문제 해결:
+
+- `--reload` 백엔드는 시작 중 import 오류가 나도 감시 프로세스만 남아 켜진 것처럼 보입니다. 앱에서 연결 오류가 나면 `http://127.0.0.1:8000/health`를 먼저 열어 보고, 응답이 없으면 백엔드 터미널의 첫 오류를 확인합니다.
+- `.venv` 파이썬은 실행 시 시스템 파이썬을 한 번 더 띄우므로, 작업 관리자에서 서버 하나가 `python.exe` 두 개로 보이는 것은 정상입니다.
+- `git pull` 후 `package.json`이나 `pyproject.toml`이 바뀌었다면 `npm install`과 `pip install -e ".[backend,dev]"`를 다시 실행합니다.
+
 ## 사용 흐름
 
 새 기록 → 참여자·측정 팔·화면 방향·촬영 조건 → 촬영 또는 파일 선택 → 미리보기 → 업로드·분석 → 증상 저장 → 상세/내 기록.
