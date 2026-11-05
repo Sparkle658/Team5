@@ -9,6 +9,8 @@ import { CaptureInstructions } from './CaptureInstructions';
 import { containFrame } from '../lib/recording-helpers';
 import { CAPTURE_PROTOCOL, type CaptureReferenceMode } from '../lib/capture-protocol';
 
+const CUE_TIMEOUT_MS = 5000;
+
 type Props = { visible: boolean; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean) => void };
 export default function CameraRecorder({ visible, facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
   const [localFacingDirection, setLocalFacingDirection] = useState<'left' | 'right'>('right');
@@ -23,15 +25,21 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
   const [size, setSize] = useState({ width: 0, height: 0 });
   const cancel = useRef(false);
   const interrupted = useRef(false);
-  const movementPrompted = useRef(false);
+  // Set once three seconds have actually been recorded; the cue sequence waits on it.
+  const baselineReached = useRef(false);
+  const baselineWaiter = useRef<(() => void) | null>(null);
+  const [moving, setMoving] = useState(false);
   const stageRef = useRef(stage);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const cueRun = useRef(0);
   const active = useRef(false);
   const [speechUnavailable, setSpeechUnavailable] = useState(false);
   const recordedHandler = useRef(onRecorded);
   recordedHandler.current = onRecorded;
 
   const clearTimers = () => {
+    // Invalidates any cue sequence still awaiting speech, so it cannot resume in a later recording.
+    cueRun.current += 1;
     timers.current.forEach(clearTimeout);
     timers.current = [];
     try {
@@ -102,8 +110,10 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
     stageRef.current = 'recording';
     setStage('recording');
     setSeconds(0);
-    movementPrompted.current = false;
-    say('촬영 시작. 팔을 내리고 편하게 멈춰 주세요.');
+    baselineReached.current = false;
+    baselineWaiter.current = null;
+    setMoving(false);
+    void runMovementCues();
     try {
       const result = await camera.current.recordAsync({
         maxDuration: CAPTURE_PROTOCOL.maxRecordingSeconds,
@@ -143,13 +153,61 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
       }, n * 1000));
     }
   };
+  const wait = (ms: number) => new Promise<void>(resolve => { timers.current.push(setTimeout(resolve, ms)); });
+
+  // Resolves when the cue has been spoken; the timeout covers engines that never report completion.
+  const sayAndWait = (text: string) => new Promise<void>(resolve => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; resolve(); } };
+    timers.current.push(setTimeout(done, CUE_TIMEOUT_MS));
+    try {
+      Speech.speak(text, {
+        language: 'ko-KR',
+        rate: 1,
+        onDone: done,
+        onStopped: done,
+        onError: () => { setSpeechUnavailable(true); done(); },
+      });
+    } catch {
+      setSpeechUnavailable(true);
+      done();
+    }
+  });
+
+  const waitForBaseline = () => baselineReached.current
+    ? Promise.resolve()
+    : new Promise<void>(resolve => { baselineWaiter.current = resolve; });
+
+  // Every cue waits for the previous one to finish speaking, then cueGapSeconds of silence.
+  const runMovementCues = async () => {
+    const run = cueRun.current;
+    const live = () => run === cueRun.current && !cancel.current && !interrupted.current;
+    await sayAndWait(`촬영을 시작합니다. 팔을 내리고 ${CAPTURE_PROTOCOL.baselineSeconds}초간 정지해 주세요.`);
+    if (!live()) return;
+    await wait(CAPTURE_PROTOCOL.cueGapSeconds * 1000);
+    if (!live()) return;
+    await waitForBaseline();
+    if (!live()) return;
+    setMoving(true);
+    for (let i = 0; i < CAPTURE_PROTOCOL.targetRepetitions; i++) {
+      for (const text of ['팔을 천천히 올려 주세요.', '팔을 천천히 내려 주세요.']) {
+        if (!live()) return;
+        await sayAndWait(text);
+        if (!live()) return;
+        await wait(CAPTURE_PROTOCOL.cueGapSeconds * 1000);
+      }
+    }
+    if (live()) say('모두 끝났어요. 촬영 종료 버튼을 눌러 주세요.');
+  };
+
   const recordingProgress = ({ duration }: { duration: number }) => {
     setSeconds(Math.floor(duration));
     // Native media duration, not a JS timer: the baseline must contain three
     // recorded seconds even if the recorder takes time to start.
-    if (duration >= CAPTURE_PROTOCOL.baselineSeconds && !movementPrompted.current && !cancel.current && !interrupted.current) {
-      movementPrompted.current = true;
-      say('이제 편안한 범위에서 팔을 앞으로 올려 주세요. 약 2초에 올리고 2초에 내리며 다섯 번 반복해 주세요.');
+    if (duration >= CAPTURE_PROTOCOL.baselineSeconds && !baselineReached.current) {
+      baselineReached.current = true;
+      baselineWaiter.current?.();
+      baselineWaiter.current = null;
     }
   };
 
@@ -169,7 +227,7 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
         <ScrollView style={s.instructions} contentContainerStyle={{ gap: theme.space[4], paddingBottom: theme.space[8] }}>
           {!facingDirection && <View style={s.directionRow}>
             {(['left', 'right'] as const).map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityState={{ selected: guideDirection === direction, disabled: stage !== 'ready' }} disabled={stage !== 'ready'} onPress={() => setLocalFacingDirection(direction)} style={[s.directionButton, guideDirection === direction && s.directionSelected, stage !== 'ready' && { opacity: 0.5 }]}>
-              <Text style={s.text}>{direction === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'}</Text>
+              <Text style={s.text}>{direction === 'left' ? '오른쪽 얼굴' : '왼쪽 얼굴'}</Text>
             </Pressable>)}
           </View>}
           <CaptureInstructions referenceMode={referenceMode} appearance="dark" compact />
@@ -178,7 +236,7 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
           <Pressable disabled={stage !== 'ready'} accessibilityRole="button" accessibilityState={{ disabled: stage !== 'ready' }} onPress={() => say('안내 음성이 들리면 촬영을 시작해 주세요.')}><Text style={[s.link, stage !== 'ready' && { opacity: 0.5 }]}>음성 안내 확인</Text></Pressable>
         </ScrollView>
         {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-        <View style={s.controls}><Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${seconds < CAPTURE_PROTOCOL.baselineSeconds ? '팔을 내리고 편하게 정지' : '2초 올리기·2초 내리기, 5회 목표'}` : stage === 'countdown' ? `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요` : '머리·아래 갈비뼈·팔과 손끝의 전체 궤적을 확인해 주세요.'}</Text>
+        <View style={s.controls}><Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${!moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : stage === 'countdown' ? `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요` : '머리·아래 갈비뼈·팔과 손끝의 전체 궤적을 확인해 주세요.'}</Text>
           <Pressable disabled={!ready && stage === 'ready'} style={[s.button, !ready && stage === 'ready' && { opacity: 0.4 }]} onPress={stage === 'recording' ? () => finish(false) : stage === 'countdown' ? () => finish(true) : begin}><Text style={s.buttonText}>{stage === 'recording' ? '촬영 종료' : stage === 'countdown' ? '준비 취소' : `${CAPTURE_PROTOCOL.setupSeconds}초 후 촬영 시작`}</Text></Pressable>
         </View>
       </>}

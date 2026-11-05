@@ -3,12 +3,20 @@ export const CAPTURE_PROTOCOL = {
   setupSeconds: 10,
   baselineSeconds: 3,
   targetRepetitions: 5,
-  raiseSeconds: 2,
-  lowerSeconds: 2,
+  // Silence after each spoken raise/lower cue finishes, before the next cue.
+  cueGapSeconds: 2.5,
   maxRecordingSeconds: 59,
 } as const;
 
 export type CaptureReferenceMode = 'none' | 'aruco_pair';
+
+/**
+ * The measured arm must be the one nearest the (unmirrored) rear camera, so the face
+ * points toward the same side of the screen: left arm → face screen-left.
+ */
+export function facingForSide(side: 'left' | 'right'): 'left' | 'right' {
+  return side;
+}
 
 export const CAPTURE_SEQUENCE = '10초 준비 → 3초 편하게 정지 → 팔 앞으로 들기 5회';
 
