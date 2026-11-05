@@ -49,6 +49,37 @@ const suffixes: Record<string, string> = {
   _outside_frame: '영상 밖에 있음',
   _near_frame_edge: '영상 가장자리에 가까움',
 };
+export type CaptureBlocker = { id: string; title: string; action: string };
+
+// Root causes the person filming can fix, highest priority first. Downstream
+// consequences (short valid duration, missing repetitions) rank below their causes.
+const blockerRules: [CaptureBlocker, (reason: string) => boolean][] = [
+  [{ id: 'no_person', title: '사람이 화면에 보이지 않았어요', action: '렌즈가 가려지지 않았는지, 방이 충분히 밝은지 확인하고 상체 전체가 화면 안에 들어오게 서 주세요.' },
+    reason => reason === 'person_missing' || reason === 'invalid_person_box'],
+  [{ id: 'other_people', title: '다른 사람이나 사람 모양의 물체가 함께 보였어요', action: '화면에 혼자 서고, 뒤쪽에 걸린 옷·거울·포스터가 보이지 않는 곳에서 촬영해 주세요.' },
+    reason => reason === 'multiple_people' || reason === 'tracking_lost'],
+  [{ id: 'out_of_frame', title: '팔이나 머리가 화면 밖으로 나갔어요', action: '한 걸음 뒤로 물러나, 팔을 끝까지 들어도 손끝이 화면 안에 있게 해 주세요.' },
+    reason => !reason.startsWith('marker_') && (reason.endsWith('_outside_frame') || reason.endsWith('_near_frame_edge'))],
+  [{ id: 'occluded', title: '측정하는 팔이 잘 보이지 않았어요', action: '측정할 팔이 카메라 쪽으로 오게 정측면으로 서고, 몸이나 옷에 팔이 가려지지 않게 해 주세요.' },
+    reason => reason.endsWith('_missing_or_occluded') || ['missing_at_peak', 'missing_near_peak', 'degenerate_joint_vector'].includes(reason)],
+  [{ id: 'baseline', title: '처음 정지 자세가 충분히 찍히지 않았어요', action: '녹화가 시작되면 "팔을 천천히 올려 주세요" 안내가 나올 때까지 팔을 내리고 움직이지 마세요.' },
+    reason => reason === 'baseline_missing_or_not_still'],
+  [{ id: 'repetitions', title: '팔 들기 동작이 충분히 잡히지 않았어요', action: '안내 음성에 맞춰 편안한 범위에서 팔을 충분히 올렸다가 끝까지 내려 주세요.' },
+    reason => ['no_valid_repetitions', 'fewer_than_three_repetitions', 'incomplete_repetition', 'repetition_range_not_reached', 'movement_shorter_than_0.5_seconds'].includes(reason)],
+  [{ id: 'markers', title: '흉곽 표식을 읽지 못했어요', action: 'ID 0·1 표식이 평평하게 붙어 있고, 팔이나 옷 주름에 가려지지 않는지 확인해 주세요.' },
+    reason => reason.startsWith('marker_') || reason.startsWith('thorax_') || reason.startsWith('baseline_marker_reference_missing')],
+];
+
+const genericBlocker: CaptureBlocker = { id: 'generic', title: '분석에 쓸 수 있는 구간이 부족했어요', action: '촬영 안내대로 다시 찍어 주세요.' };
+
+/** Distinct fixable causes behind the given reasons, highest priority first. */
+export function captureBlockers(reasons: string[], { markerFree = false }: { markerFree?: boolean } = {}): CaptureBlocker[] {
+  // Without markers, thorax-relative metrics are skipped by design, not by a capture problem.
+  const relevant = reasons.filter(reason => !(markerFree && (reason === 'reference_mode_none' || reason.startsWith('thorax_') || reason.includes('marker'))));
+  const found = blockerRules.filter(([, matches]) => relevant.some(matches)).map(([blocker]) => blocker);
+  return found.length || !relevant.length ? found : [genericBlocker];
+}
+
 export function qualityReason(reason: string) {
   if (reasons[reason]) return reasons[reason];
   for (const [suffix, description] of Object.entries(suffixes)) {

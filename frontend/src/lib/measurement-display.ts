@@ -16,6 +16,21 @@ export function armMetricKey(record?: Session | null): string {
     ? 'arm_elevation_deg' : 'arm_trunk_angle_deg';
 }
 
+/** Metrics that need the thorax marker pair; marker-free v2 analyses never compute them. */
+export const THORAX_METRIC_KEYS = ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg', 'shoulder_rise_ratio'];
+
+/** v1 analyses used a shoulder–pelvis axis, so their trunk metrics are real values and stay visible. */
+export function isMarkerFree(analysis?: Analysis | null, referenceMode?: string): boolean {
+  const result = analysis?.result;
+  if (result && result.versions.metric !== 'upper-body-2d-v2') return false;
+  return (result?.reference_mode ?? referenceMode ?? 'none') === 'none';
+}
+
+/** Hide marker-only metrics for marker-free recordings instead of listing them as unavailable. */
+export function shownMetricKeys(keys: string[], analysis?: Analysis | null, referenceMode?: string): string[] {
+  return isMarkerFree(analysis, referenceMode) ? keys.filter(key => !THORAX_METRIC_KEYS.includes(key)) : keys;
+}
+
 export function metricLabel(key: string, analysis?: Analysis | null): string {
   if (analysis?.result?.versions.metric === 'upper-body-2d-v2') {
     const labels: Record<string, string> = {

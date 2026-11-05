@@ -37,11 +37,12 @@ import CameraRecorder from './camera-recorder'
 import { CaptureInstructions } from './components/CaptureInstructions'
 import { FramingGuide } from './components/FramingGuide'
 import { MovementTiming } from './components/MovementTiming'
-import { armMetricKey, metricLabel, formatMetric } from './lib/measurement-display'
+import { armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
 import * as DocumentPicker from 'expo-document-picker'
 import { CapturePreview } from './components/CapturePreview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
-import { qualityReason } from './lib/quality-labels'
+import { captureBlockers, qualityReason } from './lib/quality-labels'
+import { facingForSide } from './lib/capture-protocol'
 import { useDraft } from './lib/draft'
 import { useAuth } from './lib/auth'
 import { AccountScreen } from './components/AccountScreens'
@@ -113,6 +114,14 @@ const chartMetrics = {
 const metricNames = {
   arm_trunk_angle_deg: '팔–몸통 각도', trunk_tilt_deg: '몸통 전체 기울기', head_trunk_angle_deg: '머리–몸통 상대 기울기',
   arm_elevation_deg: '팔 거상각 · 화면 수직 기준', elbow_angle_deg: '팔꿈치 각도', shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
+}
+
+// Metrics listed in a saved record: what was measured, plus the expected ones for its reference mode.
+function recordMetricKeys(record) {
+  const expected = isMarkerFree(record.analysis, record.setup.reference_mode)
+    ? ['arm_elevation_deg', 'elbow_angle_deg'] : ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg']
+  const keys = Object.keys(metricNames).filter(key => record.analysis?.result?.metrics[key] || expected.includes(key))
+  return shownMetricKeys(keys, record.analysis, record.setup.reference_mode)
 }
 
 function chartMetricsFor(record) {
@@ -392,17 +401,22 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const facing = draft.setup.facing_direction
   const referenceMode = draft.setup.reference_mode || 'none'
   const setSetup = change => update(current => ({ setup: { ...current.setup, ...change } }))
-  const setSide = value => setSetup({ side: value })
+  // Choosing the arm also fixes the facing direction; only gallery videos may override it.
+  const setSide = value => setSetup({ side: value, facing_direction: facingForSide(value) })
   const setFacing = value => setSetup({ facing_direction: value })
+  const facingMismatch = facing !== facingForSide(side)
+  const [showFacingOverride, setShowFacingOverride] = useState(facingMismatch)
   const [choosing, setChoosing] = useState(false)
   const pickerOpen = useRef(false)
   const [interrupted, setInterrupted] = useState(false)
   const capture = recording.capture
   const analysis = capture?.analysis
   const metrics = analysis?.status === 'completed' ? analysis.result?.metrics : null
-  const metricItems = Object.keys(metricNames).filter(key => metrics?.[key])
+  const metricItems = shownMetricKeys(Object.keys(metricNames).filter(key => metrics?.[key]), analysis, capture?.setup.reference_mode || referenceMode)
   const markerFree = metrics ? !!metrics.arm_elevation_deg && analysis.result.reference_mode !== 'aruco_pair' : (capture?.setup.reference_mode || referenceMode) === 'none'
   const summaryKeys = markerFree ? ['arm_elevation_deg', 'elbow_angle_deg'] : ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg']
+  // Only the fixable causes behind metrics that are not fully usable; the full reason list stays in the record detail.
+  const blockers = metrics ? captureBlockers(metricItems.filter(key => metrics[key].quality.status !== 'available').flatMap(key => metrics[key].quality.reasons), { markerFree }).slice(0, 2) : []
   const pending = analysis && ['queued', 'processing'].includes(analysis.status)
   const blocked = !ready || !recording.ready || recording.busy || choosing || inputLocked
   const statusText = recording.busy
@@ -418,6 +432,9 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   }, [ready, recording.ready, capture?.file.requestId])
   const openCamera = () => {
     if (blocked) return
+    // New recordings always use the measured-arm-toward-camera direction.
+    if (facingMismatch) setFacing(facingForSide(side))
+    setShowFacingOverride(false)
     setShowHelp(false)
     setCameraOpen(true)
   }
@@ -482,8 +499,15 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
             <View style={s.wrap} pointerEvents={blocked ? 'none' : 'auto'}>
               {['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '왼팔 측정' : '오른팔 측정'} active={side === value} onPress={() => setSide(value)} activeStyle={selectedSoft} />)}
             </View>
-            <View style={s.wrap} pointerEvents={blocked ? 'none' : 'auto'}>
-              {['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'} active={facing === value} onPress={() => setFacing(value)} activeStyle={selectedSoft} />)}
+            <View>
+              <Text style={s.cardSub}>측정할 {side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽으로 오게,  {facingForSide(side) === 'left' ? '왼쪽' : '오른쪽'} 얼굴이 카메라에서 보이게 옆으로 서 주세요.</Text>
+              {showFacingOverride ? <>
+                <Text style={[s.cardSub, { marginTop: theme.space[8] }]}>갤러리 영상에서 얼굴이 향한 방향</Text>
+                <View style={s.wrap} pointerEvents={blocked ? 'none' : 'auto'}>
+                  {['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'} active={facing === value} onPress={() => setFacing(value)} activeStyle={selectedSoft} />)}
+                </View>
+                {facingMismatch && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>측정할 팔이 카메라 반대쪽이라 몸에 가려져 검출이 불안정할 수 있어요. 새로 촬영하면 방향이 자동으로 맞춰져요.</Text>}
+              </> : <Pressable disabled={blocked} onPress={() => setShowFacingOverride(true)}><Text style={s.linkText}>이미 찍은 영상의 방향이 다르면 변경</Text></Pressable>}
             </View>
             <View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View>
             <View>
@@ -530,6 +554,13 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
             {capture && !blocked && (!analysis || analysis.status === 'failed') && <Pressable onPress={() => { setInterrupted(false); void recording.retry() }} style={s.outlineButton}>
               <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>같은 영상으로 분석 {analysis ? '재시도' : '시작'}</Text>
             </Pressable>}
+            {blockers.length > 0 && <View accessibilityRole="alert" style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
+              <Text style={s.sectionTitle}>다시 촬영할 때 확인해 주세요</Text>
+              {blockers.map(blocker => <View key={blocker.id} style={{ marginTop: theme.space[12] }}>
+                <Text style={s.metricLabel}>{blocker.title}</Text>
+                <Text style={s.cardSub}>{blocker.action}</Text>
+              </View>)}
+            </View>}
             <View style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
               <View style={s.rowBetween}>
                 <View>
@@ -550,7 +581,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                   <Text style={s.metricLabel}>{metricLabel(key, analysis)} · {formatMetric(metricValue({ analysis }, key), metric.unit)} · {metric.quality.status === 'available' ? '분석 가능' : metric.quality.status === 'caution' ? '주의' : '측정 불가'}</Text>
                   <Text style={s.cardSub}>유효 분석 구간 {(metric.quality.valid_duration_ratio * 100).toFixed(0)}% · 유효 반복 {metric.quality.valid_rep_count}회</Text>
                   <Text style={s.cardSub}>시작 자세 {formatMetric(metric.baseline, metric.unit)} · 시작 대비 변화 {formatMetric(metric.change, metric.unit)}</Text>
-                  {metric.quality.reasons.map(reason => <Text key={reason} style={s.cardSub}>· {qualityReason(reason)}</Text>)}
+                  {metric.quality.status !== 'available' && captureBlockers(metric.quality.reasons, { markerFree }).slice(0, 1).map(blocker => <Text key={blocker.id} style={s.cardSub}>· {blocker.title}</Text>)}
                 </View>
               })}
               <MovementTiming analysis={analysis} />
@@ -668,7 +699,7 @@ function DetailView({ record, records, catalog, source, onBack }) {
         <View style={s.rowBetween}><Text style={s.cardTitle}>움직임 지표</Text><Text style={s.analysisBadge}>{analysisLabel(record)}</Text></View>
         {!!record.analysis?.error && <Text accessibilityRole="alert" style={[s.cardSub, { color: theme.feedback.error.color }]}>{record.analysis.error}</Text>}
         <View style={{ marginTop: theme.space[16], gap: theme.space[12] }}>
-          {Object.entries(metricNames).filter(([key]) => record.analysis?.result?.metrics[key] || ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg'].includes(key)).map(([key, label], index, entries) => {
+          {Object.entries(metricNames).filter(([key]) => recordMetricKeys(record).includes(key)).map(([key, label], index, entries) => {
             const metric = record.analysis?.status === 'completed' ? record.analysis.result?.metrics[key] : null
             const value = metricValue(record, key)
             const before = metricValue(previous, key)
