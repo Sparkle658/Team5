@@ -20,6 +20,20 @@ export function facingForSide(side: 'left' | 'right'): 'left' | 'right' {
 
 export const CAPTURE_SEQUENCE = '10초 준비 → 3초 편하게 정지 → 팔 앞으로 들기 5회';
 
+/** Abduction is filmed from the front: the arm moves in the image plane and no markers are used. */
+export function isFrontView(movementId?: string | null): boolean {
+  return movementId === 'shoulder_abduction';
+}
+
+/** Wording that differs between the side-view (flexion) and front-view (abduction) protocols. */
+export function movementCopy(movementId?: string | null) {
+  return isFrontView(movementId)
+    ? { title: '팔 옆으로 들기 · 정면 촬영', sequence: '10초 준비 → 3초 편하게 정지 → 팔 옆으로 들기 5회',
+      raise: '팔을 옆으로 천천히 올려 주세요.', lower: '팔을 옆으로 천천히 내려 주세요.' }
+    : { title: '팔 앞으로 들기 · 측면 촬영', sequence: CAPTURE_SEQUENCE,
+      raise: '팔을 천천히 올려 주세요.', lower: '팔을 천천히 내려 주세요.' };
+}
+
 export const CAPTURE_CHECKLIST = [
   '처음 3초 동안 팔을 내린 자연스러운 자세가 담겼는지 확인해요.',
   '귀·어깨·팔꿈치·손목·아래 갈비뼈와 손끝의 전체 이동 범위가 잘리지 않았는지 확인해요.',

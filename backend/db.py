@@ -3,10 +3,29 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import fcntl
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
+
+
+def lock_blocking(lock) -> None:
+    """Wait for an exclusive lock (macOS/Linux: flock, Windows: msvcrt, retried until free)."""
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return
+    lock.seek(0)
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # itself retries for ~10 s
+            return
+        except OSError:
+            continue
 
 
 def now() -> str:
@@ -31,7 +50,7 @@ def initialize(data_dir: Path) -> None:
         (data_dir / name).mkdir(exist_ok=True)
     # API and worker may start together. Serialize schema changes, not normal jobs.
     with (data_dir / "migration.lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_blocking(lock)
         _initialize_locked(data_dir)
 
 

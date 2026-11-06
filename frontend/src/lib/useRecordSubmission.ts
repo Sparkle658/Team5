@@ -4,7 +4,7 @@ import { useDraft } from './draft';
 import { canEditRejectedSubmission, snapshotSubmission } from './recording-helpers';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
 import type { useCaptureAnalysis } from './useCaptureAnalysis';
-import type { Session, SessionInput } from './types';
+import type { MovementId, Session, SessionInput } from './types';
 
 export function useRecordSubmission(recording: ReturnType<typeof useCaptureAnalysis>, onSaved: (record: Session) => void) {
   const { draft, ready, persist, reset } = useDraft();
@@ -30,8 +30,9 @@ export function useRecordSubmission(recording: ReturnType<typeof useCaptureAnaly
         request_id: draft.requestId,
         captured_at: capture && draft.captureFileRequestId !== capture.file.requestId
           ? capture.file.capturedAt : draft.capturedAt,
-        movement_id: movementId,
-        setup: capture?.setup ?? draft.setup,
+        // A recorded video fixes the movement; the setup always states it so the server can match them.
+        movement_id: capture?.setup.movement_id ?? movementId,
+        setup: { ...(capture?.setup ?? draft.setup), movement_id: (capture?.setup.movement_id ?? movementId) as MovementId },
         video_id: capture?.video?.id ?? null,
         analysis_id: capture?.analysis?.id ?? null,
         symptoms: draft.symptoms,

@@ -42,7 +42,7 @@ import * as DocumentPicker from 'expo-document-picker'
 import { CapturePreview } from './components/CapturePreview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
 import { captureBlockers, qualityReason } from './lib/quality-labels'
-import { facingForSide } from './lib/capture-protocol'
+import { facingForSide, isFrontView } from './lib/capture-protocol'
 import { useDraft } from './lib/draft'
 import { useAuth } from './lib/auth'
 import { AccountScreen } from './components/AccountScreens'
@@ -266,9 +266,9 @@ function Dashboard({ source, catalog, onRecord }) {
   </View>
 }
 
-function CaptureGuidePreview({ facing, referenceMode }) {
+function CaptureGuidePreview({ facing, referenceMode, front, side }) {
   return <View style={s.camera}>
-    <View style={s.cameraGlow} /><View style={{ height: '100%', aspectRatio: 9 / 16, alignSelf: 'center' }}><FramingGuide facing={facing} referenceMode={referenceMode} /></View>
+    <View style={s.cameraGlow} /><View style={{ height: '100%', aspectRatio: 9 / 16, alignSelf: 'center' }}><FramingGuide facing={facing} referenceMode={referenceMode} view={front ? 'front' : 'side'} side={side} /></View>
     <View style={s.cameraCaption}><Text style={s.cameraCaptionText}>촬영 위치 안내 · 관절 인식 결과가 아니에요</Text></View>
   </View>
 }
@@ -375,7 +375,8 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const { draft, ready, storageError, update } = useDraft()
   const step = draft.pendingSave ? 3 : draft.step
   const setStep = value => update({ step: value })
-  const [movementId, setMovementId] = useState(draft.pendingSave?.movement_id ?? 'shoulder_flexion')
+  const [movementId, setMovementId] = useState(draft.pendingSave?.movement_id ?? draft.setup.movement_id ?? 'shoulder_flexion')
+  const front = isFrontView(movementId)
   const movement = movementLabel(movementId, catalogState.catalog)
   const [showHelp, setShowHelp] = useState(!draft.pendingSave && draft.step === 1)
   const symptoms = draft.symptoms
@@ -405,11 +406,19 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const setSide = value => setSetup({ side: value, facing_direction: facingForSide(value) })
   const setFacing = value => setSetup({ facing_direction: value })
   const facingMismatch = facing !== facingForSide(side)
+  // The movement decides the camera view; front-view abduction never uses thorax markers.
+  const selectMovement = id => {
+    setMovementId(id)
+    setSetup({ movement_id: id, ...(isFrontView(id) ? { reference_mode: 'none' } : {}) })
+  }
+  const captureSetup = { ...draft.setup, movement_id: movementId }
   const [showFacingOverride, setShowFacingOverride] = useState(facingMismatch)
   const [choosing, setChoosing] = useState(false)
   const pickerOpen = useRef(false)
   const [interrupted, setInterrupted] = useState(false)
   const capture = recording.capture
+  // A side-view video cannot be re-analysed as front-view abduction, or the reverse.
+  const movementChanged = !!capture && (capture.setup.movement_id ?? 'shoulder_flexion') !== movementId
   const analysis = capture?.analysis
   const metrics = analysis?.status === 'completed' ? analysis.result?.metrics : null
   const metricItems = shownMetricKeys(Object.keys(metricNames).filter(key => metrics?.[key]), analysis, capture?.setup.reference_mode || referenceMode)
@@ -442,7 +451,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
     setCameraOpen(false)
     setInterrupted(wasInterrupted)
     setStep(2)
-    void recording.select({ uri, name: `capture-${Date.now()}.${uri.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'}` }, side, facing, !wasInterrupted, draft.setup)
+    void recording.select({ uri, name: `capture-${Date.now()}.${uri.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'}` }, side, facing, !wasInterrupted, captureSetup)
   }
   const pickVideo = async () => {
     if (blocked || pickerOpen.current) return
@@ -454,7 +463,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         setInterrupted(false)
         setShowHelp(false)
         setStep(2)
-        await recording.select(result.assets[0], side, facing, true, draft.setup)
+        await recording.select(result.assets[0], side, facing, true, captureSetup)
       }
     } catch (error) {
       Alert.alert('영상 선택', error instanceof Error ? error.message : '영상을 선택하지 못했어요.')
@@ -492,14 +501,14 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
               {!!catalogState.error && <><Text style={[s.cardSub, { color: theme.feedback.error.color }]}>{catalogState.error}</Text><Pressable onPress={catalogState.refresh}><Text style={s.linkText}>동작 안내 다시 불러오기</Text></Pressable></>}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: theme.space[8] }}>
                 {catalogState.catalog?.movements.map(item => (
-                  <Chip key={item.id} label={item.enabled ? item.name : `${item.name} · 준비 중`} active={movementId === item.id} disabled={blocked || !item.enabled} onPress={() => setMovementId(item.id)} activeStyle={selectedSolid} />
+                  <Chip key={item.id} label={item.enabled ? item.name : `${item.name} · 준비 중`} active={movementId === item.id} disabled={blocked || !item.enabled} onPress={() => selectMovement(item.id)} activeStyle={selectedSolid} />
                 ))}
               </ScrollView>
             </View>
             <View style={s.wrap} pointerEvents={blocked ? 'none' : 'auto'}>
               {['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '왼팔 측정' : '오른팔 측정'} active={side === value} onPress={() => setSide(value)} activeStyle={selectedSoft} />)}
             </View>
-            <View>
+            {front ? <Text style={s.cardSub}>카메라를 정면으로 마주 보고 서서 {side === 'left' ? '왼팔' : '오른팔'}을 옆으로 들어요. 정면 촬영은 표식을 쓰지 않아요.</Text> : <View>
               <Text style={s.cardSub}>측정할 {side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽으로 오게,  {facingForSide(side) === 'left' ? '왼쪽' : '오른쪽'} 얼굴이 카메라에서 보이게 옆으로 서 주세요.</Text>
               {showFacingOverride ? <>
                 <Text style={[s.cardSub, { marginTop: theme.space[8] }]}>갤러리 영상에서 얼굴이 향한 방향</Text>
@@ -508,17 +517,17 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                 </View>
                 {facingMismatch && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>측정할 팔이 카메라 반대쪽이라 몸에 가려져 검출이 불안정할 수 있어요. 새로 촬영하면 방향이 자동으로 맞춰져요.</Text>}
               </> : <Pressable disabled={blocked} onPress={() => setShowFacingOverride(true)}><Text style={s.linkText}>이미 찍은 영상의 방향이 다르면 변경</Text></Pressable>}
-            </View>
-            <View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View>
-            <View>
+            </View>}
+            <View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', front ? '정면 확인' : '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View>
+            {!front && <View>
               <Text style={s.sectionLabel}>흉곽 기준 표식</Text>
               <View style={s.wrap}>
                 <Chip label="표식 없이 촬영" active={referenceMode === 'none'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'none' })} activeStyle={selectedSoft} />
                 <Chip label="표식 2개 사용" active={referenceMode === 'aruco_pair'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'aruco_pair' })} activeStyle={selectedSoft} />
               </View>
-            </View>
-            <CaptureGuidePreview facing={facing} referenceMode={referenceMode} />
-            <CaptureInstructions referenceMode={referenceMode} />
+            </View>}
+            <CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} />
+            <CaptureInstructions referenceMode={referenceMode} movementId={movementId} />
             <View style={s.row12}>
               <Pressable disabled={blocked} onPress={openCamera} style={[s.outlineButton, blocked && { opacity: 0.4 }]}><Video size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>영상 촬영</Text></Pressable>
               <Pressable disabled={blocked} onPress={pickVideo} style={[s.outlineButton, blocked && { opacity: 0.4 }]}><FileDown size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>갤러리에서 업로드</Text></Pressable>
@@ -527,7 +536,8 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
               <Target size={18} color={theme.action.primary} style={{ marginTop: theme.space[2] }} />
               <Text style={s.tipText}>{catalogState.catalog?.movements.find(item => item.id === movementId)?.instructions?.join('\n') || '촬영 안내를 불러오는 중이에요. 영상 없이 증상부터 기록할 수도 있어요.'}{catalogState.catalog && `\n${catalogState.catalog.limits.extensions.join('/').toUpperCase()} · ${catalogState.catalog.limits.max_duration_seconds}초 · ${Math.round(catalogState.catalog.limits.max_bytes / 1024 / 1024)}MiB 이하`}</Text>
             </View>
-            {capture && JSON.stringify(capture.setup) !== JSON.stringify(draft.setup) && <Pressable disabled={blocked || !!pending} onPress={() => { setStep(2); void recording.reanalyze(draft.setup) }} style={s.outlineButton}>
+            {movementChanged && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>촬영한 영상은 {movementLabel(capture.setup.movement_id ?? 'shoulder_flexion', catalogState.catalog)} 동작이에요. 선택한 동작으로 기록하려면 다시 촬영해 주세요.</Text>}
+            {capture && !movementChanged && JSON.stringify(capture.setup) !== JSON.stringify(captureSetup) && <Pressable disabled={blocked || !!pending} onPress={() => { setStep(2); void recording.reanalyze(captureSetup) }} style={s.outlineButton}>
               <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>선택한 영상에 촬영 조건 적용·재분석</Text>
             </Pressable>}
             <Pressable disabled={!capture || blocked} onPress={() => setStep(2)} style={[s.primaryButton, s.primaryShadow, (!capture || blocked) && { opacity: 0.4 }]}>
@@ -540,7 +550,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         {step === 2 && (
           <>
             {capture ? <CapturePreview key={capture.file.uri} uri={capture.file.uri} /> : <View style={s.camera}><Text style={s.cameraCaptionText}>{recording.busy ? '촬영 파일을 준비하고 있어요.' : '사용할 영상이 없어요. 다시 촬영하거나 선택해 주세요.'}</Text></View>}
-            {capture && <Text style={s.cardSub}>{capture.file.name} · {(capture.file.size / 1024 / 1024).toFixed(1)}MiB{capture.video ? ` · ${capture.video.duration_seconds.toFixed(1)}초` : ''}{'\n'}{capture.setup.side === 'left' ? '왼팔' : '오른팔'} 측정 · 얼굴이 화면 {capture.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}</Text>}
+            {capture && <Text style={s.cardSub}>{capture.file.name} · {(capture.file.size / 1024 / 1024).toFixed(1)}MiB{capture.video ? ` · ${capture.video.duration_seconds.toFixed(1)}초` : ''}{'\n'}{capture.setup.side === 'left' ? '왼팔' : '오른팔'} 측정 · {isFrontView(capture.setup.movement_id) ? '정면 촬영' : `얼굴이 화면 ${capture.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}`}</Text>}
             <View style={s.privacy}>
               <View style={s.privacyIcon}><ShieldCheck size={21} color={theme.action.onSoft} /></View>
               <View style={s.flex1}>
@@ -662,7 +672,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         )}
       </View>
       <HelpModal visible={showHelp} step={step} onClose={() => setShowHelp(false)} />
-      <CameraRecorder visible={cameraOpen} facingDirection={facing} referenceMode={referenceMode} onClose={() => setCameraOpen(false)} onRecorded={handleRecorded} />
+      <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} facingDirection={facing} referenceMode={referenceMode} onClose={() => setCameraOpen(false)} onRecorded={handleRecorded} />
     </View>
   )
 }
@@ -736,8 +746,8 @@ function DetailView({ record, records, catalog, source, onBack }) {
         <Text style={s.quote}>{symptoms.notes || '작성한 메모가 없어요.'}</Text>
       </View>
       <View style={[s.card, s.shadowSm]}><Text style={s.cardTitle}>촬영 조건·분석 이력</Text>
-        <Text style={s.cardSub}>화면 {record.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}을 바라봄 · 렌즈 높이 {record.setup.lens_height_cm == null ? '미입력' : `${record.setup.lens_height_cm}cm`} · 거리 {record.setup.distance_cm == null ? '미입력' : `${record.setup.distance_cm}cm`}</Text>
-        <Text style={s.cardSub}>삼각대 {record.setup.tripod_used ? '확인' : '미확인'} · 측면 {record.setup.side_view_confirmed ? '확인' : '미확인'} · 수평 {record.setup.level_confirmed ? '확인' : '미확인'}</Text>
+        <Text style={s.cardSub}>{isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면 촬영' : `화면 ${record.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}을 바라봄`} · 렌즈 높이 {record.setup.lens_height_cm == null ? '미입력' : `${record.setup.lens_height_cm}cm`} · 거리 {record.setup.distance_cm == null ? '미입력' : `${record.setup.distance_cm}cm`}</Text>
+        <Text style={s.cardSub}>삼각대 {record.setup.tripod_used ? '확인' : '미확인'} · {isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면' : '측면'} {record.setup.side_view_confirmed ? '확인' : '미확인'} · 수평 {record.setup.level_confirmed ? '확인' : '미확인'}</Text>
         <Text style={s.cardSub}>흉곽 기준: {record.analysis?.result?.versions.metric === '2d-angles-v1' ? '이전 버전의 어깨–골반 기준' : record.setup.reference_mode === 'aruco_pair' ? '표식 2개 · 표면 움직임 대리지표' : '표식 없음 · 화면 수직 기준 팔 각도'}</Text>
         <Text style={s.cardSub}>조명: {record.setup.lighting || '미입력'} · 복장: {record.setup.clothing || '미입력'}{record.setup.notes ? `\n${record.setup.notes}` : ''}</Text>
         <Text style={s.cardSub}>{record.analysis_history?.length ? record.analysis_history.map(item => `${item.id.slice(0, 8)} · ${analysisLabel({ analysis: item, video_id: item.video_id })}`).join('\n') : '분석 이력 없음'}</Text>

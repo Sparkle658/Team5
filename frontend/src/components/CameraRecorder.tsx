@@ -7,12 +7,14 @@ import * as Speech from 'expo-speech';
 import { FramingGuide } from './FramingGuide';
 import { CaptureInstructions } from './CaptureInstructions';
 import { containFrame } from '../lib/recording-helpers';
-import { CAPTURE_PROTOCOL, type CaptureReferenceMode } from '../lib/capture-protocol';
+import { CAPTURE_PROTOCOL, isFrontView, movementCopy, type CaptureReferenceMode } from '../lib/capture-protocol';
 
 const CUE_TIMEOUT_MS = 5000;
 
-type Props = { visible: boolean; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean) => void };
-export default function CameraRecorder({ visible, facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
+type Props = { visible: boolean; movementId?: string; side?: 'left' | 'right'; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean) => void };
+export default function CameraRecorder({ visible, movementId, side = 'right', facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
+  const copy = movementCopy(movementId);
+  const frontView = isFrontView(movementId);
   const [localFacingDirection, setLocalFacingDirection] = useState<'left' | 'right'>('right');
   const guideDirection = facingDirection ?? localFacingDirection;
   const camera = useRef<CameraView>(null);
@@ -144,7 +146,7 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
     setCountdown(CAPTURE_PROTOCOL.setupSeconds);
     setStage('countdown');
     stageRef.current = 'countdown';
-    say('10초 뒤 촬영합니다. 측정할 팔이 카메라 쪽으로 오게 옆으로 서 주세요.');
+    say(frontView ? '10초 뒤 촬영합니다. 카메라를 정면으로 마주 보고 서 주세요.' : '10초 뒤 촬영합니다. 측정할 팔이 카메라 쪽으로 오게 옆으로 서 주세요.');
     for (let n = 1; n <= CAPTURE_PROTOCOL.setupSeconds; n++) {
       timers.current.push(setTimeout(() => {
         if (cancel.current) return;
@@ -190,7 +192,7 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
     if (!live()) return;
     setMoving(true);
     for (let i = 0; i < CAPTURE_PROTOCOL.targetRepetitions; i++) {
-      for (const text of ['팔을 천천히 올려 주세요.', '팔을 천천히 내려 주세요.']) {
+      for (const text of [copy.raise, copy.lower]) {
         if (!live()) return;
         await sayAndWait(text);
         if (!live()) return;
@@ -215,28 +217,28 @@ export default function CameraRecorder({ visible, facingDirection, referenceMode
   const width = frame.width;
   return <Modal visible={visible} animationType="slide" onRequestClose={() => { finish(true); onClose(); }}>
     <SafeAreaView style={s.screen}>
-      <View style={s.header}><Text style={s.title}>팔 앞으로 들기 · 측면 촬영</Text><Pressable accessibilityLabel="카메라 닫기" onPress={() => { finish(true); onClose(); }}><Text style={s.close}>닫기</Text></Pressable></View>
+      <View style={s.header}><Text style={s.title}>{copy.title}</Text><Pressable accessibilityLabel="카메라 닫기" onPress={() => { finish(true); onClose(); }}><Text style={s.close}>닫기</Text></Pressable></View>
       {!permission?.granted ? <View style={s.permission}><Text style={s.text}>후면 카메라 사용을 허용해 주세요. 영상에는 음성을 녹음하지 않아요.</Text><Pressable style={s.button} onPress={() => permission?.canAskAgain === false ? Linking.openSettings() : requestPermission()}><Text style={s.buttonText}>카메라 권한 허용</Text></Pressable></View> : <>
         <View style={s.previewSpace} onLayout={e => setSize(e.nativeEvent.layout)}>
           {visible && width > 0 && <View style={{ width, height: frame.height, overflow: 'hidden' }}>
             <CameraView ref={camera} style={StyleSheet.absoluteFill} facing="back" mirror={false} mode="video" mute zoom={0} selectedLens={Platform.OS === 'ios' ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined} ratio="16:9" videoQuality="1080p" videoStabilizationMode="off" onCameraReady={() => setReady(true)} onMountError={e => { setReady(false); setError(e.message); }} onRecordingProgress={recordingProgress} />
-            <FramingGuide facing={guideDirection} referenceMode={referenceMode} />
+            <FramingGuide facing={guideDirection} referenceMode={referenceMode} view={frontView ? 'front' : 'side'} side={side} />
             {stage === 'countdown' && <View style={s.counter}><Text style={s.counterText}>{countdown}</Text></View>}
           </View>}
         </View>
         <ScrollView style={s.instructions} contentContainerStyle={{ gap: theme.space[4], paddingBottom: theme.space[8] }}>
-          {!facingDirection && <View style={s.directionRow}>
+          {!facingDirection && !frontView && <View style={s.directionRow}>
             {(['left', 'right'] as const).map(direction => <Pressable key={direction} accessibilityRole="button" accessibilityState={{ selected: guideDirection === direction, disabled: stage !== 'ready' }} disabled={stage !== 'ready'} onPress={() => setLocalFacingDirection(direction)} style={[s.directionButton, guideDirection === direction && s.directionSelected, stage !== 'ready' && { opacity: 0.5 }]}>
               <Text style={s.text}>{direction === 'left' ? '오른쪽 얼굴' : '왼쪽 얼굴'}</Text>
             </Pressable>)}
           </View>}
-          <CaptureInstructions referenceMode={referenceMode} appearance="dark" compact />
+          <CaptureInstructions referenceMode={referenceMode} movementId={movementId} appearance="dark" compact />
           <Text style={s.hint}>위·아래로 스크롤해 안내를 확인해요. 녹화 버튼은 아래에 고정되어 있어요.</Text>
           {speechUnavailable && <Text style={s.hint}>음성 안내를 사용할 수 없어요. 화면의 준비 시간과 동작 순서를 먼저 확인해 주세요.</Text>}
           <Pressable disabled={stage !== 'ready'} accessibilityRole="button" accessibilityState={{ disabled: stage !== 'ready' }} onPress={() => say('안내 음성이 들리면 촬영을 시작해 주세요.')}><Text style={[s.link, stage !== 'ready' && { opacity: 0.5 }]}>음성 안내 확인</Text></Pressable>
         </ScrollView>
         {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-        <View style={s.controls}><Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${!moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : stage === 'countdown' ? `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요` : '머리·아래 갈비뼈·팔과 손끝의 전체 궤적을 확인해 주세요.'}</Text>
+        <View style={s.controls}><Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${!moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : stage === 'countdown' ? `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요` : (frontView ? '머리·양어깨·팔과 손끝의 전체 궤적을 확인해 주세요.' : '머리·아래 갈비뼈·팔과 손끝의 전체 궤적을 확인해 주세요.')}</Text>
           <Pressable disabled={!ready && stage === 'ready'} style={[s.button, !ready && stage === 'ready' && { opacity: 0.4 }]} onPress={stage === 'recording' ? () => finish(false) : stage === 'countdown' ? () => finish(true) : begin}><Text style={s.buttonText}>{stage === 'recording' ? '촬영 종료' : stage === 'countdown' ? '준비 취소' : `${CAPTURE_PROTOCOL.setupSeconds}초 후 촬영 시작`}</Text></Pressable>
         </View>
       </>}

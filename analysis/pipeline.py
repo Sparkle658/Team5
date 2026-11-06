@@ -20,14 +20,23 @@ from analysis.metrics import (DEGREE_METRICS, METRICS, REPETITION_REFERENCE, add
 from analysis.pose import PoseEstimator
 from analysis.video_frames import inspect_video, iter_frames
 
+# Same 2D metric computation; the protocol records which camera view and movement it measured.
+MOVEMENT_PROTOCOLS = {"shoulder_flexion": "upper-body-side-v2", "shoulder_abduction": "upper-body-front-abduction-v1"}
 
-def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "right"], facing_direction: Literal["left", "right"], progress: Callable[[float], None] | None = None, estimator=None, reference_mode: Literal["none", "aruco_pair"] = "none") -> dict:
+
+def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "right"], facing_direction: Literal["left", "right"], progress: Callable[[float], None] | None = None, estimator=None, reference_mode: Literal["none", "aruco_pair"] = "none", movement_id: str = "shoulder_flexion") -> dict:
     started = time.perf_counter()
     video_path, output_dir = Path(video_path), Path(output_dir)
     if side not in ("left", "right") or facing_direction not in ("left", "right"):
         raise ValueError("측정 측과 바라보는 방향은 left/right이어야 합니다.")
     if reference_mode not in ("none", "aruco_pair"):
         raise ValueError("상체 기준 모드는 none/aruco_pair이어야 합니다.")
+    if movement_id not in MOVEMENT_PROTOCOLS:
+        raise ValueError("지원하지 않는 동작입니다.")
+    # Front view: the arm moves in the image plane, so the camera-vertical arm angle is the
+    # abduction angle. Side-of-chest markers are not visible from the front.
+    if movement_id == "shoulder_abduction" and reference_mode != "none":
+        raise ValueError("팔 옆으로 들기는 표식 없이 정면에서 촬영합니다.")
     info = inspect_video(video_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     estimator = estimator if estimator is not None else PoseEstimator()
@@ -105,6 +114,7 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
                 record[f"{metric}_velocity_reason"] = row["velocity_reasons"].get(metric)
             writer.writerow(record)
     result = summarize(rows, info.duration)
+    result["versions"]["protocol"] = MOVEMENT_PROTOCOLS[movement_id]
     representative_reference = "arm_trunk_angle_deg"
     usable = [rep for rep in result["repetitions"] if rep["metrics"][representative_reference]["valid"]]
     if not usable:
@@ -138,7 +148,7 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
         except PackageNotFoundError:
             packages[package] = "not-installed"
     result.update(duration_seconds=info.duration, frame_count=len(rows), width=info.width, height=info.height,
-                  source_rotation=info.rotation, side=side, facing_direction=facing_direction,
+                  source_rotation=info.rotation, movement_id=movement_id, side=side, facing_direction=facing_direction,
                   reference_mode=reference_mode, marker_baseline=marker_baseline, marker_runtime_error=marker_runtime_error,
                   processing_seconds=time.perf_counter() - started, artifacts=artifacts, artifact_warnings=artifact_warnings,
                   representative_peak_frame=representative_index, representative_frame=representative_frame_index,
@@ -166,8 +176,10 @@ def main() -> None:
     parser.add_argument("--side", choices=("left", "right"), required=True)
     parser.add_argument("--facing-direction", choices=("left", "right"), required=True)
     parser.add_argument("--reference-mode", choices=("none", "aruco_pair"), default="none")
+    parser.add_argument("--movement", choices=tuple(MOVEMENT_PROTOCOLS), default="shoulder_flexion")
     args = parser.parse_args()
-    result = analyze_video(args.video, args.output, args.side, args.facing_direction, reference_mode=args.reference_mode)
+    result = analyze_video(args.video, args.output, args.side, args.facing_direction,
+                           reference_mode=args.reference_mode, movement_id=args.movement)
     print(json.dumps(result["metrics"], ensure_ascii=False, indent=2))
 
 

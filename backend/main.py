@@ -22,7 +22,7 @@ from backend.schemas import (
     AnalysisCreate, AnalysisResponse, CaptureSetup, HealthResponse, MovementCatalogResponse,
     SessionCreate, SessionListResponse, SessionPatch, SessionResponse, VideoResponse,
 )
-from backend.settings import DATA_DIR, MAX_BYTES, PROTOCOL_VERSION, movement_catalog
+from backend.settings import DATA_DIR, MAX_BYTES, PROTOCOL_VERSIONS, movement_catalog
 from backend.video import VideoError, validate_and_prepare
 
 
@@ -31,10 +31,11 @@ def fingerprint(value) -> str:
 
 
 def request_value(payload) -> dict:
-    """Preserve pre-v2 retry hashes when the old client omitted reference_mode."""
+    """Preserve older retry hashes when the client omitted reference_mode or movement_id."""
     value = payload.model_dump(mode="json", exclude={"request_id"})
-    if "reference_mode" not in payload.setup.model_fields_set:
-        value["setup"].pop("reference_mode", None)
+    for field in ("reference_mode", "movement_id"):
+        if field not in payload.setup.model_fields_set:
+            value["setup"].pop(field, None)
     return value
 
 
@@ -267,7 +268,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     raise HTTPException(409, "저장 재시도의 내용이 변경되었습니다. 기존 요청을 먼저 확인하세요.")
                 return session_public(connection, previous)
             validate_link(connection, payload.video_id, payload.analysis_id, value["setup"], member.id)
-            protocol = PROTOCOL_VERSION
+            protocol = PROTOCOL_VERSIONS[payload.movement_id]
             if payload.analysis_id:
                 linked = required(connection, "analyses", payload.analysis_id, member.id)
                 if linked["result"]:

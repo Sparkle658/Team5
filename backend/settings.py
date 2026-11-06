@@ -10,6 +10,9 @@ MAX_BYTES = 200 * 1024 * 1024
 MAX_DURATION = 60.0
 PROTOCOL_VERSION = "upper-body-side-v2"
 MOVEMENT_ID = "shoulder_flexion"
+ABDUCTION_ID = "shoulder_abduction"
+ABDUCTION_PROTOCOL_VERSION = "upper-body-front-abduction-v1"
+PROTOCOL_VERSIONS = {MOVEMENT_ID: PROTOCOL_VERSION, ABDUCTION_ID: ABDUCTION_PROTOCOL_VERSION}
 
 
 def movement_catalog() -> dict:
@@ -31,7 +34,20 @@ def movement_catalog() -> dict:
                  "시선은 몸이 향한 방향의 눈높이에 두세요. 휴대폰을 보려고 목을 돌리거나, 귀가 가려진다고 몸을 비틀지 마세요. 가림은 해당 지표의 측정 제한으로 남깁니다.",
                  "촬영 뒤 미리보기에서 첫 3초 정지·전체 팔 궤적·영상 흔들림·표식 가림을 확인하세요. 잘린 영상은 다시 촬영하고, 동작 중 통증과 메모는 실제 경험대로 입력하세요.",
              ]},
-            {"id": "shoulder_abduction", "name": "팔 옆으로 들기", "enabled": False},
+            {"id": ABDUCTION_ID, "name": "팔 옆으로 들기", "enabled": True,
+             "protocol_version": ABDUCTION_PROTOCOL_VERSION,
+             "description": "상체 정면 영상에서 팔을 옆으로 드는 각도·동작 시간을 기록합니다. 팔이 화면과 같은 평면에서 움직이므로 표식 없이 측정합니다.",
+             "instructions": [
+                 "후면 기본 카메라를 세로로 놓고 기본 줌을 사용하세요. 렌즈 중심을 어깨 높이에 맞춰 삼각대에 고정하고, 위아래로 기울이지 마세요.",
+                 "카메라를 정면으로 마주 보고 서세요. 몸을 비스듬히 돌리지 말고 양어깨가 화면과 나란하게 보이게 하세요.",
+                 "약 2m에서 시작해 거리를 조절하세요. 머리·양어깨·팔꿈치·손목과 머리 위까지 올린 손끝이 모두 화면 안에 들어와야 합니다.",
+                 "녹화 전에 팔을 옆으로 편안한 범위까지 한 번 들어 보세요. 손끝이 화면 위·옆 가장자리에 닿지 않게 5–10% 여백을 남기세요.",
+                 "어깨와 팔의 윤곽이 보이는 옷을 입으세요. 밝은 곳에서 혼자 촬영하고, 창문이나 강한 빛을 등지지 마세요.",
+                 "촬영 버튼을 누르면 10초 준비 후 녹화가 시작됩니다. 시작 안내 뒤 첫 3초는 팔을 편하게 내리고 평소 자세로 멈추세요.",
+                 "안내 음성에 맞춰 측정할 팔을 손바닥이 아래를 향한 채 옆으로 천천히 올리고 내리세요. 편안한 범위에서 5회를 목표로 하고, 불편하면 즉시 중단하세요.",
+                 "팔을 들 때 몸을 반대쪽으로 기울이거나 어깨를 으쓱하지 않도록 평소처럼 움직이세요. 시선은 정면을 유지하세요.",
+                 "촬영 뒤 미리보기에서 첫 3초 정지·전체 팔 궤적·영상 흔들림을 확인하세요. 잘린 영상은 다시 촬영하세요.",
+             ]},
             {"id": "neck_rotation", "name": "목 돌리기", "enabled": False},
         ],
         "limits": {"max_bytes": MAX_BYTES, "max_duration_seconds": MAX_DURATION, "max_dimension": 4096,
