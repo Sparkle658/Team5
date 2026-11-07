@@ -1,5 +1,9 @@
 # Azure for Students 배포 안내
 
+GitHub Actions 자동 배포를 설정한 뒤에는 [자동 배포 안내](auto-deploy.md)를 따른다.
+활성 코드는 `team5-deploy/current`가 가리키므로 아래 최초 설치용 고정 경로에
+코드를 복사하는 것만으로는 자동 배포 이후의 서비스가 업데이트되지 않는다.
+
 현재 Team5 코드를 Ubuntu VM 한 대에 올리는 절차다. FastAPI·분석 작업자·SQLite·영상 폴더를 같은 VM에 둔다. PostgreSQL을 새로 만들지 않는다. 실제 Azure 리소스 생성·서버 실행·모델 추론은 이 문서 작성 중 수행하지 않았다.
 
 ## 1. 학생 구독과 비용 한도 확인

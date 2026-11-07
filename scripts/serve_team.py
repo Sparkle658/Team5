@@ -73,6 +73,8 @@ def preflight(values: dict[str, str]) -> None:
     host, port = values["TEAM5_HOST"], int(values["TEAM5_PORT"])
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as probe:
+        # Match the API listener: TIME_WAIT is reusable, a live listener is not.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((host, port))
         except OSError as exc:
