@@ -43,7 +43,6 @@ import { CapturePreview } from './components/CapturePreview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
 import { captureBlockers, qualityReason } from './lib/quality-labels'
 import { facingForSide, isFrontView } from './lib/capture-protocol'
-import { deviceSummary, deviceWarning, summarizeRoll } from './lib/device-level'
 import { useDraft } from './lib/draft'
 import { useAuth } from './lib/auth'
 import { AccountScreen } from './components/AccountScreens'
@@ -448,12 +447,11 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
     setShowHelp(false)
     setCameraOpen(true)
   }
-  // Level and stability come from the phone's motion sensor; the view check from the camera checklist.
-  const handleRecorded = (uri, wasInterrupted = false, device = summarizeRoll([])) => {
+  const handleRecorded = (uri, wasInterrupted = false) => {
     setCameraOpen(false)
     setInterrupted(wasInterrupted)
     setStep(2)
-    void recording.select({ uri, name: `capture-${Date.now()}.${uri.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'}` }, side, facing, !wasInterrupted, { ...captureSetup, ...device })
+    void recording.select({ uri, name: `capture-${Date.now()}.${uri.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'}` }, side, facing, !wasInterrupted, captureSetup)
   }
   const pickVideo = async () => {
     if (blocked || pickerOpen.current) return
@@ -465,8 +463,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         setInterrupted(false)
         setShowHelp(false)
         setStep(2)
-        // Gallery files carry no sensor data or in-app checklist.
-        await recording.select(result.assets[0], side, facing, true, { ...captureSetup, ...summarizeRoll([]), side_view_confirmed: false })
+        await recording.select(result.assets[0], side, facing, true, captureSetup)
       }
     } catch (error) {
       Alert.alert('영상 선택', error instanceof Error ? error.message : '영상을 선택하지 못했어요.')
@@ -521,7 +518,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                 {facingMismatch && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>측정할 팔이 카메라 반대쪽이라 몸에 가려져 검출이 불안정할 수 있어요. 새로 촬영하면 방향이 자동으로 맞춰져요.</Text>}
               </> : <Pressable disabled={blocked} onPress={() => setShowFacingOverride(true)}><Text style={s.linkText}>이미 찍은 영상의 방향이 다르면 변경</Text></Pressable>}
             </View>}
-            <Text style={s.cardSub}>촬영 화면에서 휴대폰 수평을 자동으로 측정하고, 촬영 중 흔들림도 함께 기록해요.</Text>
+            <View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', front ? '정면 확인' : '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View>
             {!front && <View>
               <Text style={s.sectionLabel}>흉곽 기준 표식</Text>
               <View style={s.wrap}>
@@ -553,8 +550,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         {step === 2 && (
           <>
             {capture ? <CapturePreview key={capture.file.uri} uri={capture.file.uri} /> : <View style={s.camera}><Text style={s.cameraCaptionText}>{recording.busy ? '촬영 파일을 준비하고 있어요.' : '사용할 영상이 없어요. 다시 촬영하거나 선택해 주세요.'}</Text></View>}
-            {capture && <Text style={s.cardSub}>{capture.file.name} · {(capture.file.size / 1024 / 1024).toFixed(1)}MiB{capture.video ? ` · ${capture.video.duration_seconds.toFixed(1)}초` : ''}{'\n'}{capture.setup.side === 'left' ? '왼팔' : '오른팔'} 측정 · {isFrontView(capture.setup.movement_id) ? '정면 촬영' : `얼굴이 화면 ${capture.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}`}{deviceSummary(capture.setup) ? `\n${deviceSummary(capture.setup)}` : ''}</Text>}
-            {capture && deviceWarning(capture.setup) && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>{deviceWarning(capture.setup)}</Text>}
+            {capture && <Text style={s.cardSub}>{capture.file.name} · {(capture.file.size / 1024 / 1024).toFixed(1)}MiB{capture.video ? ` · ${capture.video.duration_seconds.toFixed(1)}초` : ''}{'\n'}{capture.setup.side === 'left' ? '왼팔' : '오른팔'} 측정 · {isFrontView(capture.setup.movement_id) ? '정면 촬영' : `얼굴이 화면 ${capture.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}`}</Text>}
             <View style={s.privacy}>
               <View style={s.privacyIcon}><ShieldCheck size={21} color={theme.action.onSoft} /></View>
               <View style={s.flex1}>
@@ -751,9 +747,7 @@ function DetailView({ record, records, catalog, source, onBack }) {
       </View>
       <View style={[s.card, s.shadowSm]}><Text style={s.cardTitle}>촬영 조건·분석 이력</Text>
         <Text style={s.cardSub}>{isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면 촬영' : `화면 ${record.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}을 바라봄`} · 렌즈 높이 {record.setup.lens_height_cm == null ? '미입력' : `${record.setup.lens_height_cm}cm`} · 거리 {record.setup.distance_cm == null ? '미입력' : `${record.setup.distance_cm}cm`}</Text>
-        {/* Records before the motion sensor kept the old manual check chips. */}
-        <Text style={s.cardSub}>{deviceSummary(record.setup) ?? `삼각대 ${record.setup.tripod_used ? '확인' : '미확인'} · 수평 ${record.setup.level_confirmed ? '확인' : '미확인'} (수동 체크)`} · {isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면' : '측면'} {record.setup.side_view_confirmed ? '확인' : '미확인'}</Text>
-        {deviceWarning(record.setup) && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>{deviceWarning(record.setup)}</Text>}
+        <Text style={s.cardSub}>삼각대 {record.setup.tripod_used ? '확인' : '미확인'} · {isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면' : '측면'} {record.setup.side_view_confirmed ? '확인' : '미확인'} · 수평 {record.setup.level_confirmed ? '확인' : '미확인'}</Text>
         <Text style={s.cardSub}>흉곽 기준: {record.analysis?.result?.versions.metric === '2d-angles-v1' ? '이전 버전의 어깨–골반 기준' : record.setup.reference_mode === 'aruco_pair' ? '표식 2개 · 표면 움직임 대리지표' : '표식 없음 · 화면 수직 기준 팔 각도'}</Text>
         <Text style={s.cardSub}>조명: {record.setup.lighting || '미입력'} · 복장: {record.setup.clothing || '미입력'}{record.setup.notes ? `\n${record.setup.notes}` : ''}</Text>
         <Text style={s.cardSub}>{record.analysis_history?.length ? record.analysis_history.map(item => `${item.id.slice(0, 8)} · ${analysisLabel({ analysis: item, video_id: item.video_id })}`).join('\n') : '분석 이력 없음'}</Text>
