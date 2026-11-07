@@ -13,6 +13,7 @@ export function newDraft(): Draft {
     capturedAt: new Date().toISOString(),
     captureFileRequestId: null,
     setup: {
+      movement_id: 'shoulder_flexion',
       side: 'right',
       facing_direction: 'right',
       reference_mode: 'none',

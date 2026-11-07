@@ -68,7 +68,12 @@ class LoginResponse(Contract):
     expires_at: str
 
 
+MovementId = Literal["shoulder_flexion", "shoulder_abduction"]
+
+
 class CaptureSetup(Contract):
+    # Missing in setups saved before abduction existed; those were all side-view flexion.
+    movement_id: MovementId = "shoulder_flexion"
     side: Literal["left", "right"]
     facing_direction: Literal["left", "right"]
     reference_mode: Literal["none", "aruco_pair"] = "none"
@@ -80,6 +85,13 @@ class CaptureSetup(Contract):
     lighting: str = Field(default="", max_length=200)
     clothing: str = Field(default="", max_length=200)
     notes: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def abduction_is_marker_free(self):
+        # Thorax markers sit on the side of the chest and are not visible from the front.
+        if self.movement_id == "shoulder_abduction" and self.reference_mode != "none":
+            raise ValueError("팔 옆으로 들기는 표식 없이 정면에서 촬영합니다.")
+        return self
 
 
 class Symptoms(Contract):
@@ -104,7 +116,7 @@ class AnalysisCreate(Contract):
 class SessionCreate(Contract):
     request_id: Identifier
     captured_at: datetime
-    movement_id: Literal["shoulder_flexion"] = "shoulder_flexion"
+    movement_id: MovementId = "shoulder_flexion"
     setup: CaptureSetup
     video_id: Identifier | None = None
     analysis_id: Identifier | None = None
@@ -121,6 +133,8 @@ class SessionCreate(Contract):
     def require_video_for_analysis(self):
         if self.analysis_id and not self.video_id:
             raise ValueError("분석 결과를 연결하려면 영상 ID가 필요합니다.")
+        if self.setup.movement_id != self.movement_id:
+            raise ValueError("기록의 동작과 촬영 조건의 동작이 다릅니다.")
         return self
 
 

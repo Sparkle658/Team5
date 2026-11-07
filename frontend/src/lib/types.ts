@@ -1,6 +1,7 @@
 export type Side = 'left' | 'right';
 export type ReferenceMode = 'none' | 'aruco_pair';
-export type Setup = { side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; lighting: string; clothing: string; notes: string };
+export type MovementId = 'shoulder_flexion' | 'shoulder_abduction';
+export type Setup = { movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; lighting: string; clothing: string; notes: string };
 export type Symptoms = { pain_before: number | null; pain_during: number | null; pain_regions: string[]; group_pain: Record<string, number | null>; neck_pain: boolean | null; arm_tingling: boolean | null; situations: string[]; treatments: string[]; exercise: string; notes: string };
 export type LocalVideo = { uri: string; name: string; size: number; mimeType: string; requestId: string; duration?: number; capturedAt: string };
 export type Video = { id: string; original_filename: string; duration_seconds: number; width: number; height: number; rotation: number; size_bytes: number; playback_url: string; thumbnail_url: string };

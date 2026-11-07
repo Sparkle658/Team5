@@ -32,6 +32,8 @@ export function shownMetricKeys(keys: string[], analysis?: Analysis | null, refe
 }
 
 export function metricLabel(key: string, analysis?: Analysis | null): string {
+  // Front-view abduction reuses the camera-vertical arm angle; it is the abduction angle there.
+  if (key === 'arm_elevation_deg' && analysis?.result?.versions.protocol === 'upper-body-front-abduction-v1') return '팔 외전각 · 화면 수직 기준';
   if (analysis?.result?.versions.metric === 'upper-body-2d-v2') {
     const labels: Record<string, string> = {
       arm_trunk_angle_deg: '팔–흉곽 표식축 각도',
