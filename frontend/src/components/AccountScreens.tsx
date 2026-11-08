@@ -7,6 +7,7 @@ import { PasswordField, validateNewPassword } from './AuthScreens';
 import { useAuth } from '../lib/auth';
 import { errorMessage } from '../lib/api';
 import { theme } from '../theme';
+import { CompletionNotificationSettings } from '../lib/notifications';
 
 const titles = {
   menu: '설정',
@@ -77,6 +78,7 @@ export function AccountScreen({ onBack }: { onBack: () => void }) {
               <ChevronRight size={20} color={theme.text.secondary} />
             </Pressable>)}
           </View>}
+          {page === 'menu' && <CompletionNotificationSettings />}
           {page === 'nickname' && <NicknamePage {...formProps} />}
           {page === 'password' && <PasswordPage {...formProps} />}
           {page === 'logout' && <LogoutPage {...formProps} />}

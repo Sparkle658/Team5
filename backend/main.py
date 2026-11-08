@@ -20,6 +20,7 @@ from backend import db
 from backend.auth import CurrentMember, assert_current_member, current_member, router as auth_router
 from backend.capture_checks import CaptureCheckService, router as capture_checks_router
 from backend.pain_events import router as pain_events_router, session_pain_onset, validate_pain_onset
+from backend.notifications import NotificationService, router as notifications_router
 from backend.schemas import (
     AnalysisCreate, AnalysisResponse, CaptureSetup, HealthResponse, MovementCatalogResponse,
     SessionCreate, SessionListResponse, SessionPatch, SessionResponse, SYMPTOM_ADDITIVE_FIELDS, VideoResponse,
@@ -121,25 +122,30 @@ def filters(owner_user_id, date_from, date_to, movement_id):
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), values
 
 
-def create_app(data_dir: Path | None = None) -> FastAPI:
+def create_app(data_dir: Path | None = None, *, start_notifications: bool = True) -> FastAPI:
     storage = Path(data_dir or DATA_DIR).resolve()
 
     @asynccontextmanager
     async def lifespan(_app):
         db.initialize(storage)
+        if start_notifications:
+            _app.state.notification_service.start()
         try:
             yield
         finally:
+            _app.state.notification_service.shutdown()
             _app.state.capture_check_service.shutdown()
 
     app = FastAPI(title="Team5 움직임 기록", lifespan=lifespan)
     app.state.data_dir = storage
     app.state.capture_check_service = CaptureCheckService()
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    app.state.notification_service = NotificationService(storage)
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                        allow_headers=["Content-Type", "Authorization", "Range"], allow_credentials=False)
     app.include_router(auth_router)
     app.include_router(capture_checks_router)
     app.include_router(pain_events_router)
+    app.include_router(notifications_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, error: RequestValidationError):
@@ -151,7 +157,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @app.middleware("http")
     async def private_response(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith(("/auth", "/videos", "/analyses", "/sessions", "/reports", "/capture-checks")):
+        if request.url.path.startswith(("/auth", "/videos", "/analyses", "/sessions", "/reports", "/capture-checks", "/notifications", "/notification-devices")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
             existing_vary = response.headers.get("Vary")

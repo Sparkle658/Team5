@@ -104,6 +104,7 @@ def _initialize_locked(data_dir: Path) -> None:
                 if statement.strip():
                     connection.execute(statement)
             _migrate_member_auth(connection)
+            _migrate_notifications(connection)
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -134,6 +135,45 @@ def _migrate_member_auth(connection) -> None:
     connection.execute("CREATE INDEX videos_owner ON videos(owner_user_id)")
     connection.execute("CREATE INDEX sessions_owner_date ON sessions(owner_user_id,captured_at)")
     connection.execute("INSERT INTO schema_migrations VALUES (1,?,?)", ("member-auth-and-ownership", now()))
+
+
+def _migrate_notifications(connection) -> None:
+    """Add durable completion events without re-notifying historical analyses."""
+    statements = """
+        CREATE TABLE IF NOT EXISTS notifications (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+            status TEXT NOT NULL CHECK(status IN ('completed','failed')),
+            created_at TEXT NOT NULL, read_at TEXT,
+            UNIQUE(session_id,analysis_id,status)
+        );
+        CREATE INDEX IF NOT EXISTS notifications_owner ON notifications(owner_user_id,created_at);
+        CREATE TABLE IF NOT EXISTS notification_devices (
+            id TEXT PRIMARY KEY, installation_id TEXT NOT NULL UNIQUE,
+            owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            auth_token_hash TEXT NOT NULL REFERENCES auth_sessions(token_hash) ON DELETE CASCADE,
+            expo_push_token TEXT NOT NULL UNIQUE,
+            platform TEXT NOT NULL CHECK(platform IN ('ios','android')),
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notification_deliveries (
+            id TEXT PRIMARY KEY,
+            notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL REFERENCES notification_devices(id) ON DELETE CASCADE,
+            state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at REAL NOT NULL DEFAULT 0, lease_until REAL NOT NULL DEFAULT 0,
+            lease_token TEXT, ticket_id TEXT, ticket_at REAL, error_code TEXT,
+            UNIQUE(notification_id,device_id)
+        );
+        CREATE INDEX IF NOT EXISTS notification_delivery_queue ON notification_deliveries(state,next_attempt_at)
+    """
+    for statement in statements.split(';'):
+        if statement.strip():
+            connection.execute(statement)
+    connection.execute("INSERT OR IGNORE INTO schema_migrations VALUES (2,?,?)",
+                       ("analysis-completion-notifications", now()))
 
 
 def _archive_empty_legacy(connection) -> None:
