@@ -51,6 +51,8 @@ import { bindRecordingSymptoms, completionOptions, painDurationOptions, painPhas
 import { useAuth } from './lib/auth'
 import { AccountScreen } from './components/AccountScreens'
 import { useRecordSubmission } from './lib/useRecordSubmission'
+import { retrySessionAnalysis } from './lib/retry-session-analysis'
+import { SubmissionOutboxProvider, PendingSubmissionNotice, useSubmissionOutbox } from './lib/submission-outbox'
 import { useSessionData, useMovementCatalog } from './lib/useSessionData'
 import { errorMessage, getSession, mediaUrl, query, shareDownload } from './lib/api'
 import { analysisLabel, comparableRecords, durationLabel, measurement, metricValue, movementLabel, previousComparable, recordDate, weekCount } from './lib/session-data'
@@ -300,7 +302,7 @@ const helpContent = {
     steps: [
       ['01', '동작 후 통증 입력하기', '촬영 전에 고른 부위의 현재 통증을 입력해 주세요.'],
       ['02', '다른 부위 확인하기', '목 통증과 팔 저림을 선택하고, 기타 통증 부위는 직접 적어 주세요.'],
-      ['03', '기록 저장하기', '기록 저장을 눌러 입력한 상태와 영상을 함께 저장해 주세요.'],
+      ['03', '기록 저장하기', '기록 저장을 누르면 분석 결과가 준비되는 동안 다른 화면을 이용할 수 있어요.'],
     ],
   },
 }
@@ -448,7 +450,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const [cameraOpen, setCameraOpen] = useState(false)
   const recording = useCaptureAnalysis(!!draft.pendingSave, ready ? draft : null)
   const submission = useRecordSubmission(recording, onSaved)
-  const inputLocked = !ready || !recording.ready || submission.saving || !!draft.pendingSave
+  const inputLocked = !ready || !recording.ready || !submission.ready || submission.saving || submission.queued || !!draft.pendingSave
   const side = draft.setup.side
   const facing = draft.setup.facing_direction
   const referenceMode = draft.setup.reference_mode || 'none'
@@ -483,7 +485,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const validRecordDate = isRecordDate(toRecordDate(draft.capturedAt))
   const blocked = !ready || !recording.ready || recording.busy || choosing || inputLocked
   const captureBlocked = blocked || !validRecordDate
-  const saveBlocked = submission.saving || recording.busy || !recording.ready || !ready || (!draft.pendingSave && !validRecordDate)
+  const saveBlocked = submission.saving || recording.phase === 'preparing' || !submission.ready || !recording.ready || !ready || (!draft.pendingSave && !validRecordDate)
   const statusText = recording.busy
     ? ({ preparing: '촬영 파일 보관 중', uploading: `업로드 중 ${recording.progress}%`, validating: '전송 완료 · 영상 검증 중', requesting: '분석 요청 중' }[recording.phase] || '처리 중')
     : analysis?.status === 'queued' ? '분석 대기 중'
@@ -736,8 +738,22 @@ function DetailView({ record, records, catalog, source, onBack }) {
   const [exportError, setExportError] = useState('')
   const [exporting, setExporting] = useState(false)
   const exportLock = useRef(false)
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState('')
+  const retryLock = useRef(false)
+  const detailMounted = useRef(true)
+  useEffect(() => { detailMounted.current = true; return () => { detailMounted.current = false } }, [])
   const previous = previousComparable(record, records)
   const symptoms = record.symptoms
+  const retryAnalysis = async () => {
+    if (retryLock.current || record.analysis?.status !== 'failed' || !record.video_id) return
+    retryLock.current = true; setRetrying(true); setRetryError('')
+    try {
+      await retrySessionAnalysis(record)
+      if (detailMounted.current) source.refresh()
+    } catch (error) { if (detailMounted.current) setRetryError(errorMessage(error)) }
+    finally { retryLock.current = false; if (detailMounted.current) setRetrying(false) }
+  }
   const downloadFrames = async () => {
     if (exportLock.current || record.analysis?.status !== 'completed') return
     exportLock.current = true; setExporting(true); setExportError('')
@@ -759,6 +775,11 @@ function DetailView({ record, records, catalog, source, onBack }) {
       <View style={[s.card, s.shadowSm]}>
         <View style={s.rowBetween}><Text style={s.cardTitle}>움직임 지표</Text><Text style={s.analysisBadge}>{analysisLabel(record)}</Text></View>
         {!!record.analysis?.error && <Text accessibilityRole="alert" style={[s.cardSub, { color: theme.feedback.error.color }]}>{record.analysis.error}</Text>}
+        {record.video_id && record.analysis?.status === 'failed' && <Pressable accessibilityRole="button" disabled={retrying} onPress={() => void retryAnalysis()} style={[s.outlineButton, retrying && { opacity: 0.4 }]}>
+          {retrying ? <ActivityIndicator color={theme.action.primary} /> : <RotateCcw size={17} color={theme.action.primary} />}
+          <Text style={s.linkText}>{retrying ? '재분석 요청 중' : '분석 다시 시도'}</Text>
+        </Pressable>}
+        {!!retryError && <Text accessibilityRole="alert" style={[s.cardSub, { color: theme.feedback.error.color }]}>{retryError}</Text>}
         <View style={{ marginTop: theme.space[16], gap: theme.space[12] }}>
           {Object.entries(metricNames).filter(([key]) => recordMetricKeys(record).includes(key)).map(([key, label], index, entries) => {
             const metric = record.analysis?.status === 'completed' ? record.analysis.result?.metrics[key] : null
@@ -887,12 +908,20 @@ function BottomNav({ tab, setTab }) {
 }
 
 export default function MotionMonitor() {
+  return <SubmissionOutboxProvider><MonitorScreen /></SubmissionOutboxProvider>
+}
+
+function MonitorScreen() {
   const [accountOpen, setAccountOpen] = useState(false)
   const [tab, setTab] = useState('dashboard')
   const [detail, setDetail] = useState(null)
   const [detailError, setDetailError] = useState('')
   const { ready } = useDraft()
   const source = useSessionData(ready && tab !== 'record')
+  const outbox = useSubmissionOutbox()
+  const savedJobs = outbox.jobs.filter(job => job.state === 'saved').map(job => job.id).join(',')
+  const refreshRecords = source.refresh
+  useEffect(() => { refreshRecords() }, [savedJobs, refreshRecords])
   const catalogState = useMovementCatalog()
   const listed = detail ? source.items.find(item => item.id === detail.id) : null
   const revision = item => Math.max(Date.parse(item?.updated_at ?? '') || 0, Date.parse(item?.analysis?.updated_at ?? '') || 0)
@@ -915,7 +944,7 @@ export default function MotionMonitor() {
         ? <RecordFlow catalogState={catalogState} onSaved={record => { opened.current += 1; setTab('records'); setDetail(record); setDetailError(''); source.refresh() }} onBack={() => { setTab('dashboard'); source.refresh() }} />
         : <Records source={source} catalog={catalogState.catalog} onOpen={openRecord} />
   return <AccountMenuContext.Provider value={() => setAccountOpen(true)}><SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
-    <ScrollView key={detail ? detail.id : tab} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>{content}</ScrollView>
+    <ScrollView key={detail ? detail.id : tab} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>{tab !== 'record' && <PendingSubmissionNotice />}{content}</ScrollView>
     {!detail && tab !== 'record' && <BottomNav tab={tab} setTab={setTab} />}
     {accountOpen && <AccountScreen onBack={() => setAccountOpen(false)} />}
   </SafeAreaView></AccountMenuContext.Provider>
