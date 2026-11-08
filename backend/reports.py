@@ -20,6 +20,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
+from backend.schemas import SYMPTOM_TIMING_FIELDS
 from analysis.protocols import COMFORT_FLEXION_PROTOCOL, RAISED_FLEXION_PROTOCOL
 from analysis.metrics import COMFORT_METRIC_VERSION, RAISED_METRIC_VERSION
 
@@ -42,6 +43,23 @@ STATUS_LABELS = {
     "processing": "분석 중",
     "completed": "분석 완료",
     "failed": "분석 실패",
+}
+PAIN_PHASE_LABELS = {
+    "raising": "팔을 올릴 때", "top": "가장 높이 들었을 때", "lowering": "팔을 내릴 때",
+    "after_movement": "동작을 마친 뒤", "none": "통증 없음",
+}
+PAIN_DURATION_LABELS = {
+    "none": "동작 후 통증 없음", "under_1_min": "1분 미만", "1_to_10_min": "1–10분",
+    "10_to_30_min": "10–30분", "over_30_min": "30분 초과", "ongoing": "입력 시점에도 지속 중",
+    "unknown": "잘 모르겠음",
+}
+COMPLETION_LABELS = {"completed": "완료", "stopped": "중단"}
+STOP_REASON_LABELS = {
+    "pain": "통증", "tingling": "저림", "weakness": "힘 빠짐", "fatigue": "피로",
+    "technical": "촬영·기기 문제", "other": "기타",
+}
+PAIN_SOURCE_LABELS = {
+    "before_recording": "촬영 전에 입력", "after_recording": "촬영 후 현재 상태 입력", "recalled": "당시 상태를 회상해 입력",
 }
 QUALITY_REASON_LABELS = {
     "tracking_lost": "분석 대상 추적 소실",
@@ -136,6 +154,19 @@ def _baseline_description(session: dict[str, Any]) -> str:
     return "기준 자세: 녹화 첫 3초 동안 팔을 내린 자세. 반복 1회는 내린 상태 → 올림 → 다시 내림입니다."
 
 
+def _pain_onset_description(session: dict[str, Any]) -> str:
+    event = _dict(_dict(session.get("symptoms")).get("pain_onset"))
+    if not event:
+        return "통증 시작 시점: 미입력"
+    evidence = _dict(session.get("pain_onset_observation"))
+    angle = _number(evidence.get("angle_deg")) if evidence.get("status") == "available" else None
+    measurement = f"추정 팔 각도 {_decimal(angle)} (화면 수직 기준)" if angle is not None else "해당 시점의 각도 측정 불가"
+    frame = _number(evidence.get("frame_time_s"))
+    frame_text = f" · 대응 영상 프레임 {_decimal(frame, '초')}" if angle is not None and frame is not None else ""
+    return (f"통증 시작 시점: 영상 {_decimal(event.get('time_s'), '초')} · {measurement}{frame_text}. "
+            "환자가 영상을 다시 보며 회상해 선택한 시점이며, 영상만으로 통증을 판정한 결과가 아닙니다.")
+
+
 def _metric(session: dict[str, Any], name: str) -> dict[str, Any]:
     return _dict(_dict(_result(session).get("metrics")).get(name))
 
@@ -209,10 +240,11 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
     columns = [
         "session_id", "participant_id", "captured_at", "movement_id",
         "video_id", "original_filename", "analysis_id", "analysis_status", "analysis_error",
-        "comparison_key", *SETUP_LABELS, "capture_notes", "pain_before", "pain_during",
-        "pain_regions", "group_pain", "neck_pain", "arm_tingling", "situations",
+        "comparison_key", *SETUP_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
+        "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain", "arm_tingling", "situations",
         "treatments", "exercise", "notes", "versions", "processing_seconds",
         "repetition_reference", "dynamics", "marker_baseline", "capture_protocol", "protocol_version", "baseline_reference",
+        "pain_onset_observation", "pain_onset_time_s", "pain_onset_angle_deg", "pain_onset_frame_time_s", "pain_onset_angle_status",
         "observed_motion", "movement_attempts", "observed_max_angle_deg", "observed_max_time_s", "observed_completed_count", "observed_partial_count",
     ]
     metric_fields = (
@@ -229,6 +261,8 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
         symptoms = _dict(session.get("symptoms"))
         analysis = _dict(session.get("analysis"))
         result = _result(session)
+        onset = _dict(symptoms.get("pain_onset"))
+        evidence = _dict(session.get("pain_onset_observation"))
         observed = _dict(result.get("observed_motion"))
         row = {
             "session_id": session.get("id"),
@@ -244,7 +278,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             **{name: setup.get(name) for name in SETUP_LABELS},
             "capture_notes": setup.get("notes"),
             **{name: symptoms.get(name) for name in (
-                "pain_before", "pain_during", "pain_regions", "group_pain", "neck_pain",
+                "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS, "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain",
                 "arm_tingling", "situations", "treatments", "exercise", "notes",
             )},
             "versions": result.get("versions"),
@@ -255,6 +289,11 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "capture_protocol": setup.get("capture_protocol"),
             "protocol_version": _dict(result.get("versions")).get("protocol") or session.get("protocol_version"),
             "baseline_reference": result.get("baseline_reference"),
+            "pain_onset_observation": session.get("pain_onset_observation"),
+            "pain_onset_time_s": onset.get("time_s"),
+            "pain_onset_angle_deg": evidence.get("angle_deg") if evidence.get("status") == "available" else None,
+            "pain_onset_frame_time_s": evidence.get("frame_time_s"),
+            "pain_onset_angle_status": evidence.get("status"),
             "observed_motion": result.get("observed_motion"),
             "movement_attempts": result.get("attempts"),
             "observed_max_angle_deg": observed.get("max_angle_deg"),
@@ -323,6 +362,13 @@ def _decimal(value: Any, suffix: str = "°") -> str:
     return "—" if number is None else f"{number:.{digits}f}{suffix}"
 
 
+def _pain_input_description(symptoms: dict, phase: str) -> str:
+    source = PAIN_SOURCE_LABELS.get(symptoms.get(f"pain_{phase}_source"), "입력 방식 미기록")
+    timestamp = symptoms.get(f"pain_{phase}_recorded_at")
+    label = _date({"captured_at": timestamp}) if timestamp else "미기록"
+    return f"{source} · 입력 날짜 {label}"
+
+
 def _unit(name: str) -> str:
     return "배" if name == "shoulder_rise_ratio" else "°"
 
@@ -340,7 +386,7 @@ def _date(session: dict[str, Any], short: bool = False) -> str:
     if timestamp == 0:
         return _text(session.get("captured_at"))
     value = datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Seoul"))
-    return value.strftime("%m/%d %H:%M" if short else "%Y-%m-%d %H:%M:%S (한국 시간)")
+    return value.strftime("%m/%d" if short else "%Y-%m-%d")
 
 
 def _paragraph(value: Any, style: Any) -> Any:
@@ -649,9 +695,29 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         story.extend([
             _paragraph(
                 f"어깨 통증: 촬영 전 {_decimal(symptoms.get('pain_before'), '점')} / "
-                f"동작 중 최대 {_decimal(symptoms.get('pain_during'), '점')} (0–10점, 사용자 보고)", base,
+                f"동작 중 최대 {_decimal(symptoms.get('pain_during'), '점')} / "
+                f"동작 후 {_decimal(symptoms.get('pain_after'), '점')} (0–10점, 사용자 보고)", base,
+            ),
+            _paragraph(f"촬영 전 통증 기록: {_pain_input_description(symptoms, 'before')}", small),
+            *([_paragraph("촬영 전 어깨 통증 여부: "
+                          + ("있음" if symptoms["shoulder_pain_before"] is True else "없음" if symptoms["shoulder_pain_before"] is False else "모름")
+                          + (" · 정도 미입력" if symptoms["shoulder_pain_before"] is True and symptoms.get("pain_before") is None else ""), base)]
+              if "shoulder_pain_before" in symptoms else []),
+            _paragraph(f"촬영 후 통증 기록: {_pain_input_description(symptoms, 'after')}", small),
+            *([_paragraph("촬영 후 어깨 통증 여부: "
+                          + ("있음" if symptoms["shoulder_pain"] is True else "없음" if symptoms["shoulder_pain"] is False else "모름")
+                          + (" · 정도 미입력" if symptoms["shoulder_pain"] is True and symptoms.get("pain_after") is None else ""), base)]
+              if "shoulder_pain" in symptoms else []),
+            _paragraph(_pain_onset_description(session), base),
+            _paragraph("통증 발생 단계: " + (", ".join(PAIN_PHASE_LABELS.get(phase, phase) for phase in symptoms.get("pain_phases", [])) or "미입력"), base),
+            _paragraph(f"동작 후 통증 지속: {PAIN_DURATION_LABELS.get(symptoms.get('pain_after_duration'), '미입력')}", base),
+            _paragraph(
+                f"동작 수행 (사용자 보고): {COMPLETION_LABELS.get(symptoms.get('completion_status'), '미입력')} · "
+                f"중단 이유: {STOP_REASON_LABELS.get(symptoms.get('stop_reason'), '미입력')}", base,
             ),
             _paragraph(f"통증 부위: {_text(symptoms.get('pain_regions', []))} · 부위별 점수: {_text(symptoms.get('group_pain'))}", base),
+            *([_paragraph(f"기타 통증 부위: {_text(symptoms['other_pain_location'])} · 통증 {_decimal(symptoms.get('other_pain_score'), '점')}", base)]
+              if symptoms.get("other_pain_location") else []),
             _paragraph(f"목 통증 동반: {_text(symptoms.get('neck_pain'))} · 팔 저림: {_text(symptoms.get('arm_tingling'))}", base),
             _paragraph(f"상황: {_text(symptoms.get('situations', []))}", base),
             _paragraph(f"운동·치료: {_text(symptoms.get('treatments', []))} · 운동 기록: {_text(symptoms.get('exercise'))}", base),

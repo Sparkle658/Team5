@@ -3,6 +3,7 @@ import { ApiError, errorMessage, saveSession } from './api';
 import { useDraft } from './draft';
 import { canEditRejectedSubmission, snapshotSubmission } from './recording-helpers';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
+import { isLegacyRecordTimestamp, isRecordDate, toRecordDate } from './record-date';
 import type { useCaptureAnalysis } from './useCaptureAnalysis';
 import type { MovementId, Session, SessionInput } from './types';
 
@@ -28,17 +29,17 @@ export function useRecordSubmission(recording: ReturnType<typeof useCaptureAnaly
       }
       const payload = snapshotSubmission<SessionInput>({
         request_id: draft.requestId,
-        captured_at: capture && draft.captureFileRequestId !== capture.file.requestId
-          ? capture.file.capturedAt : draft.capturedAt,
+        // The selected calendar date belongs to the record, not the video-copy timestamp.
+        captured_at: toRecordDate(draft.capturedAt),
         // A recorded video fixes the movement; the setup always states it so the server can match them.
         movement_id: capture?.setup.movement_id ?? movementId,
         setup: { ...(capture?.setup ?? draft.setup), movement_id: (capture?.setup.movement_id ?? movementId) as MovementId },
         video_id: capture?.video?.id ?? null,
         analysis_id: capture?.analysis?.id ?? null,
-        symptoms: draft.symptoms,
+        symptoms: symptomsOnly && draft.symptoms.pain_onset ? { ...draft.symptoms, pain_onset: null } : draft.symptoms,
       }, draft.pendingSave);
-      if (!Number.isFinite(new Date(payload.captured_at).getTime()) || !/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(payload.captured_at)) {
-        throw new Error('기록 시각에 날짜·시간과 시간대(Z 또는 +09:00)를 함께 입력해 주세요.');
+      if (!isRecordDate(payload.captured_at) && !(draft.pendingSave && isLegacyRecordTimestamp(payload.captured_at))) {
+        throw new Error('기록 날짜의 연도·월·일을 확인해 주세요.');
       }
       // Freeze the complete body before HTTP; an uncertain response retries this ID/body.
       await persist({ pendingSave: payload, step: 3 });

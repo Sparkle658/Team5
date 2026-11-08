@@ -7,6 +7,7 @@ import csv
 import io
 
 from backend.reports import _quality_reasons, _representative_image, comparison_key, export_csv, export_pdf
+from backend.reports import _date, _pain_input_description
 
 
 def sample_session() -> dict:
@@ -74,6 +75,177 @@ def test_csv_preserves_missing_zero_and_negative_measurements_and_escapes_text()
     assert row["head_trunk_angle_deg_change"] == ""
     assert row["notes"].startswith("'  =")
     assert "오른쪽 어깨" in row["pain_regions"]
+
+
+def test_other_pain_location_csv_and_pdf_preserve_free_text(tmp_path, monkeypatch):
+    import backend.reports as reports
+
+    session = sample_session()
+    text = "오른쪽 팔꿈치 <바깥쪽> & 손목\n작업 후 더 아픔"
+    session["symptoms"]["other_pain_location"] = text
+    session["symptoms"]["other_pain_score"] = 2
+    rows = list(csv.DictReader(io.StringIO(export_csv([session]).decode("utf-8-sig"))))
+    assert rows[0]["other_pain_location"] == text
+    assert rows[0]["other_pain_score"] == "2"
+    paragraphs = []
+    original = reports._paragraph
+
+    def capture(value, style):
+        paragraphs.append(str(value))
+        return original(value, style)
+
+    monkeypatch.setattr(reports, "_paragraph", capture)
+    assert reports.export_pdf([session], tmp_path).startswith(b"%PDF-")
+    assert f"기타 통증 부위: {text} · 통증 2.0점" in paragraphs
+    session["symptoms"]["other_pain_location"] = "=untrusted text"
+    rows = list(csv.DictReader(io.StringIO(export_csv([session]).decode("utf-8-sig"))))
+    assert rows[0]["other_pain_location"] == "'=untrusted text"
+    legacy = list(csv.DictReader(io.StringIO(export_csv([sample_session()]).decode("utf-8-sig"))))
+    assert legacy[0]["other_pain_location"] == ""
+    assert legacy[0]["other_pain_score"] == ""
+
+
+def test_shoulder_presence_report_distinguishes_yes_without_score_and_legacy(tmp_path, monkeypatch):
+    import backend.reports as reports
+
+    paragraphs = []
+    original = reports._paragraph
+
+    def capture(value, style):
+        paragraphs.append(str(value))
+        return original(value, style)
+
+    monkeypatch.setattr(reports, "_paragraph", capture)
+    records = []
+    for index, (presence, score) in enumerate(((True, None), (False, 0), (None, None))):
+        session = sample_session()
+        session["id"] = f"presence-{index}"
+        session["symptoms"].update(shoulder_pain=presence, pain_after=score)
+        records.append(session)
+    legacy = sample_session()
+    records.append(legacy)
+    rows = {row["session_id"]: row for row in csv.DictReader(io.StringIO(export_csv(records).decode("utf-8-sig")))}
+    assert rows["presence-0"]["shoulder_pain"] == "true"
+    assert rows["presence-0"]["pain_after"] == ""
+    assert rows["presence-1"]["shoulder_pain"] == "false"
+    assert rows["presence-1"]["pain_after"] == "0"
+    assert rows["presence-2"]["shoulder_pain"] == rows[legacy["id"]]["shoulder_pain"] == ""
+    assert reports.export_pdf(records, tmp_path).startswith(b"%PDF-")
+    assert "촬영 후 어깨 통증 여부: 있음 · 정도 미입력" in paragraphs
+    assert "촬영 후 어깨 통증 여부: 없음" in paragraphs
+    assert "촬영 후 어깨 통증 여부: 모름" in paragraphs
+    assert sum(text.startswith("촬영 후 어깨 통증 여부:") for text in paragraphs) == 3
+
+
+def test_pre_shoulder_presence_csv_and_pdf_do_not_invent_intensity_or_legacy_presence(tmp_path, monkeypatch):
+    import backend.reports as reports
+
+    paragraphs = []
+    original = reports._paragraph
+
+    def capture(value, style):
+        paragraphs.append(str(value))
+        return original(value, style)
+
+    monkeypatch.setattr(reports, "_paragraph", capture)
+    records = []
+    for index, (presence, score) in enumerate(((True, None), (False, 0), (None, None))):
+        session = sample_session()
+        session["id"] = f"pre-presence-{index}"
+        session["symptoms"].update(shoulder_pain_before=presence, pain_before=score,
+                                   shoulder_pain=True, pain_after=5)
+        records.append(session)
+    legacy = sample_session()
+    records.append(legacy)
+    rows = {row["session_id"]: row for row in csv.DictReader(io.StringIO(export_csv(records).decode("utf-8-sig")))}
+    assert rows["pre-presence-0"]["shoulder_pain_before"] == "true"
+    assert rows["pre-presence-0"]["pain_before"] == ""
+    assert rows["pre-presence-0"]["shoulder_pain"] == "true"
+    assert rows["pre-presence-0"]["pain_after"] == "5"
+    assert rows["pre-presence-1"]["shoulder_pain_before"] == "false"
+    assert rows["pre-presence-1"]["pain_before"] == "0"
+    assert rows["pre-presence-2"]["shoulder_pain_before"] == rows[legacy["id"]]["shoulder_pain_before"] == ""
+    assert reports.export_pdf(records, tmp_path).startswith(b"%PDF-")
+    assert "촬영 전 어깨 통증 여부: 있음 · 정도 미입력" in paragraphs
+    assert "촬영 전 어깨 통증 여부: 없음" in paragraphs
+    assert "촬영 전 어깨 통증 여부: 모름" in paragraphs
+    assert sum(text.startswith("촬영 전 어깨 통증 여부:") for text in paragraphs) == 3
+
+
+def test_reports_show_calendar_dates_without_inventing_a_recording_time():
+    current = sample_session()
+    current["captured_at"] = "2026-11-07"
+    assert _date(current) == "2026-11-07"
+    assert _date(current, short=True) == "11/07"
+    legacy = {**current, "captured_at": "2026-11-06T15:01:00Z"}
+    assert _date(legacy) == "2026-11-07"
+    rows = list(csv.DictReader(io.StringIO(export_csv([current]).decode("utf-8-sig"))))
+    assert rows[0]["captured_at"] == "2026-11-07"
+    assert _pain_input_description({"pain_before_recorded_at": "2026-11-06T15:01:00Z", "pain_before_source": "before_recording"}, "before") == "촬영 전에 입력 · 입력 날짜 2026-11-07"
+
+
+def test_csv_preserves_timing_provenance_and_leaves_legacy_values_blank():
+    current = sample_session()
+    current["symptoms"].update({
+        "pain_before_recorded_at": "2026-10-31T09:59:00+09:00", "pain_before_source": "before_recording",
+        "pain_after": 0, "pain_after_recorded_at": "2026-10-31T10:01:00+09:00", "pain_after_source": "recalled",
+        "pain_phases": ["raising", "top"], "pain_after_duration": "under_1_min",
+        "completion_status": "stopped", "stop_reason": "fatigue",
+    })
+    legacy = sample_session()
+    legacy["id"] = "legacy"
+    rows = {row["session_id"]: row for row in csv.DictReader(io.StringIO(export_csv([current, legacy]).decode("utf-8-sig")))}
+    row = rows["session-1"]
+    assert row["pain_after"] == "0"
+    assert row["pain_before_source"] == "before_recording"
+    assert row["pain_after_source"] == "recalled"
+    assert row["pain_before_recorded_at"] == "2026-10-31T09:59:00+09:00"
+    assert row["pain_after_recorded_at"] == "2026-10-31T10:01:00+09:00"
+    assert row["pain_phases"] == '["raising", "top"]'
+    assert row["pain_after_duration"] == "under_1_min"
+    assert row["completion_status"] == "stopped"
+    assert row["stop_reason"] == "fatigue"
+    assert rows["legacy"]["pain_after"] == ""
+    assert rows["legacy"]["pain_before_source"] == ""
+    assert rows["legacy"]["pain_phases"] == ""
+
+
+def test_pdf_shows_reported_phases_and_provenance_without_fabricating_legacy(tmp_path, monkeypatch):
+    import backend.reports as reports
+
+    paragraphs = []
+    original = reports._paragraph
+
+    def record_paragraph(value, style):
+        paragraphs.append(str(value))
+        return original(value, style)
+
+    monkeypatch.setattr(reports, "_paragraph", record_paragraph)
+    current = sample_session()
+    current["symptoms"].update({
+        "pain_after": 2, "pain_before_source": "before_recording",
+        "pain_before_recorded_at": "2026-10-31T09:59:00+09:00",
+        "pain_after_source": "recalled", "pain_after_recorded_at": "2026-11-01T09:00:00+09:00",
+        "pain_phases": ["raising", "after_movement"], "pain_after_duration": "ongoing",
+        "completion_status": "stopped", "stop_reason": "tingling",
+    })
+    assert reports.export_pdf([current], tmp_path).startswith(b"%PDF-")
+    text = "\n".join(paragraphs)
+    assert "동작 후 2.0점" in text
+    assert "촬영 전에 입력" in text
+    assert "당시 상태를 회상해 입력" in text
+    assert "입력 날짜 2026-11-01" in text
+    assert "2026-11-01T09:00:00+09:00" not in text
+    assert "팔을 올릴 때, 동작을 마친 뒤" in text
+    assert "입력 시점에도 지속 중" in text
+    assert "동작 수행 (사용자 보고): 중단 · 중단 이유: 저림" in text
+    paragraphs.clear()
+    reports.export_pdf([sample_session()], tmp_path)
+    legacy_text = "\n".join(paragraphs)
+    assert "입력 방식 미기록" in legacy_text
+    assert "통증 발생 단계: 미입력" in legacy_text
+    assert "동작 후 —" in legacy_text
+    assert "촬영 전에 입력" not in legacy_text
 
 
 def test_failed_analysis_does_not_drop_symptom_record():

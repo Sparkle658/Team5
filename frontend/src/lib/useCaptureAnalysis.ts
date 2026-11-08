@@ -7,11 +7,18 @@ import { preserveVideo } from './video-file';
 import { useAuth } from './auth';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
 import { memberWriteQueue } from './member-storage';
-import { setupForReanalysis } from './capture-source';
-import type { Analysis, Draft, LocalVideo, Setup, Side, Video } from './types';
+import { setupForReanalysis, withoutCaptureProtocol } from './capture-source';
+import type { Analysis, Draft, LocalVideo, PreRecordingPain, Setup, Side, Video } from './types';
 
 type Asset = { uri: string; name: string; size?: number; mimeType?: string };
-export type Capture = { file: LocalVideo; setup: Setup; video: Video | null; analysis: Analysis | null; requestId: string };
+export type CaptureObservation = {
+  source: 'camera' | 'library';
+  preRecording?: PreRecordingPain;
+  startedAt?: string;
+  endedAt?: string;
+  interrupted?: boolean;
+};
+export type Capture = { file: LocalVideo; setup: Setup; video: Video | null; analysis: Analysis | null; requestId: string; observation?: CaptureObservation };
 
 /** Data connection for the original RecordFlow; it does not replace navigation or screens. */
 export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null) {
@@ -117,15 +124,31 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     }
   };
 
-  const select = (asset: Asset, side: Side, facing: Side, analyze = true, setup?: Setup) => perform(async () => {
+  const select = (
+    asset: Asset,
+    side: Side,
+    facing: Side,
+    analyze = true,
+    setup?: Setup,
+    observation?: CaptureObservation,
+    onPrepared?: (prepared: Capture) => Promise<void> | void,
+  ) => perform(async () => {
     setPhase('preparing');
     const file = await preserveVideo(asset);
     assertActive();
-    await persist({ file, video: null, analysis: null, requestId: Crypto.randomUUID(), setup: setup ?? {
+    if (observation?.startedAt) file.capturedAt = observation.startedAt;
+    const prepared: Capture = { file, video: null, analysis: null, requestId: Crypto.randomUUID(), setup: setup ?? {
       side, facing_direction: facing, reference_mode: 'none', lens_height_cm: null, distance_cm: null,
       tripod_used: false, side_view_confirmed: false, level_confirmed: false,
       lighting: '', clothing: '', notes: '',
-    } });
+    }, ...(observation ? { observation } : {}) };
+    if (observation?.source === 'library') prepared.setup = withoutCaptureProtocol(prepared.setup);
+    // Keep the pre-recording observation with its file before recording symptoms
+    // or starting network work. A failed callback leaves this capture retryable.
+    await persist(prepared);
+    assertActive();
+    await onPrepared?.(prepared);
+    assertActive();
     if (analyze) await run();
   });
 

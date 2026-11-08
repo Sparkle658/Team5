@@ -26,6 +26,45 @@ def _run(command: list[str], timeout: int = 300) -> str:
     return result.stdout
 
 
+def _frame_timeline(path: Path, stream_index: str, fallback_duration: float) -> tuple[list[float], float]:
+    probe = json.loads(_run(["ffprobe", "-v", "error", "-select_streams", stream_index,
+                            "-show_frames", "-show_entries", "frame=best_effort_timestamp_time,pkt_duration_time",
+                            "-of", "json", str(path)]))
+    frames = probe.get("frames", [])
+    timestamps = [float(frame["best_effort_timestamp_time"]) for frame in frames]
+    if not timestamps or not all(math.isfinite(t) for t in timestamps):
+        raise ValueError("Missing video frame timestamps")
+    if any(right <= left for left, right in zip(timestamps, timestamps[1:])):
+        raise ValueError("Non-increasing video frame timestamps")
+    last = float(frames[-1].get("pkt_duration_time", 0))
+    if last <= 0:
+        last = timestamps[-1] - timestamps[-2] if len(timestamps) > 1 else fallback_duration
+    if not math.isfinite(last) or last <= 0:
+        raise ValueError("Missing final frame duration")
+    return timestamps, last
+
+
+def _verify_playback_timeline(source: Path, playback: Path, stream_index: str, duration: float) -> tuple[bool, float]:
+    """Only expose pain-frame linkage when playback matches original analysis time.
+
+    Analysis subtracts the first original video PTS. Playback must start at that
+    same zero and retain each frame's elapsed time, including variable frame rate.
+    A failed check disables linkage, but does not discard an otherwise valid video.
+    """
+    try:
+        original, original_last = _frame_timeline(source, stream_index, duration)
+        rendered, rendered_last = _frame_timeline(playback, "v:0", duration)
+        normalized = [timestamp - original[0] for timestamp in original]
+        normalized_duration = normalized[-1] + original_last
+        matched = (len(normalized) == len(rendered)
+                   and all(abs(before - after) <= 0.001 for before, after in zip(normalized, rendered))
+                   and abs(original_last - rendered_last) <= 0.001
+                   and 0 < normalized_duration <= MAX_DURATION + 1e-6)
+        return (True, min(MAX_DURATION, normalized_duration)) if matched else (False, duration)
+    except (VideoError, ValueError, KeyError, TypeError, OverflowError):
+        return False, duration
+
+
 def validate_and_prepare(source: Path, directory: Path, original_filename: str) -> dict:
     extension = Path(original_filename).suffix.lower()
     if extension not in {".mp4", ".mov", ".m4v"}:
@@ -75,8 +114,9 @@ def validate_and_prepare(source: Path, directory: Path, original_filename: str) 
     playback = directory / "playback.mp4"
     _run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y", "-i", str(source),
           "-map", f"0:{index}", "-an", "-c:v", "libx264", "-threads", "2", "-preset", "fast",
-          "-crf", "20", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p",
+          "-crf", "20", "-vf", "setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p",
           "-fps_mode", "passthrough", "-movflags", "+faststart", "-metadata:s:v:0", "rotate=0", str(playback)])
+    timeline_verified, duration = _verify_playback_timeline(source, playback, index, duration)
     _run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(playback),
           "-frames:v", "1", "-update", "1", str(directory / "thumbnail.jpg")])
     original = directory / f"original{extension}"
@@ -85,4 +125,5 @@ def validate_and_prepare(source: Path, directory: Path, original_filename: str) 
     return {"original_filename": original_filename, "duration_seconds": duration,
             "width": display_width, "height": display_height, "rotation": rotation,
             "size_bytes": original.stat().st_size, "codec": stream["codec_name"],
-            "original_file": original.name, "validation": "full_decode_passed"}
+            "original_file": original.name, "validation": "full_decode_passed",
+            "pain_timeline_verified": timeline_verified}

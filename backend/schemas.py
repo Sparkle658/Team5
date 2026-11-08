@@ -1,7 +1,8 @@
 """Public recording contracts. Missing pain/measurement values are not zero."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+import re
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,12 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_va
 
 Identifier = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")]
 Pain = Annotated[int, Field(strict=True, ge=0, le=10)]
+# Keep omitted additions out of old request hashes and saved legacy observations.
+SYMPTOM_TIMING_FIELDS = (
+    "pain_before_recorded_at", "pain_before_source", "pain_after", "pain_after_recorded_at",
+    "pain_after_source", "pain_phases", "pain_after_duration", "completion_status", "stop_reason", "pain_onset",
+)
+SYMPTOM_ADDITIVE_FIELDS = (*SYMPTOM_TIMING_FIELDS, "other_pain_location", "other_pain_score", "shoulder_pain", "shoulder_pain_before")
 
 
 class Contract(BaseModel):
@@ -98,10 +105,40 @@ class CaptureSetup(Contract):
         return self
 
 
+class PainOnset(Contract):
+    """A patient-selected video time; angle is resolved from server analysis."""
+    video_id: Identifier
+    time_s: float = Field(strict=True, ge=0, le=60)
+    source: Literal["video_review"]
+    reported_at: datetime
+
+    @field_validator("reported_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("통증 시점 입력 시각에 시간대가 필요합니다.")
+        return value.astimezone(ZoneInfo("Asia/Seoul"))
+
+
 class Symptoms(Contract):
     pain_before: Pain | None = None
+    shoulder_pain_before: bool | None = Field(default=None, strict=True)
     pain_during: Pain | None = None
+    pain_before_recorded_at: datetime | None = None
+    pain_before_source: Literal["before_recording", "recalled"] | None = None
+    pain_after: Pain | None = None
+    # Presence and intensity are independent: yes need not invent a slider value.
+    shoulder_pain: bool | None = Field(default=None, strict=True)
+    pain_after_recorded_at: datetime | None = None
+    pain_after_source: Literal["after_recording", "recalled"] | None = None
+    pain_phases: list[Literal["raising", "top", "lowering", "after_movement", "none"]] = Field(default_factory=list, max_length=5)
+    pain_after_duration: Literal["none", "under_1_min", "1_to_10_min", "10_to_30_min", "over_30_min", "ongoing", "unknown"] | None = None
+    completion_status: Literal["completed", "stopped"] | None = None
+    stop_reason: Literal["pain", "tingling", "weakness", "fatigue", "technical", "other"] | None = None
+    pain_onset: PainOnset | None = None
     pain_regions: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=50)
+    other_pain_location: str = Field(default="", max_length=1000)
+    other_pain_score: Pain | None = None
     group_pain: dict[Literal["neck", "shoulder", "back"], Pain | None] = Field(default_factory=dict)
     neck_pain: bool | None = None
     arm_tingling: bool | None = None
@@ -109,6 +146,34 @@ class Symptoms(Contract):
     treatments: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
     exercise: str = Field(default="", max_length=2000)
     notes: str = Field(default="", max_length=5000)
+
+    @field_validator("pain_before_recorded_at", "pain_after_recorded_at")
+    @classmethod
+    def assessment_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("통증 입력 시각에 시간대가 필요합니다.")
+        return value.astimezone(ZoneInfo("Asia/Seoul"))
+
+    @field_validator("pain_phases")
+    @classmethod
+    def distinct_pain_phases(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("통증 발생 단계는 중복해서 선택할 수 없습니다.")
+        if "none" in value and len(value) > 1:
+            raise ValueError("통증 없음은 다른 통증 발생 단계와 함께 선택할 수 없습니다.")
+        return value
+
+    @model_validator(mode="after")
+    def stop_reason_requires_stopped(self):
+        if self.other_pain_score is not None and not self.other_pain_location.strip():
+            raise ValueError("기타 통증 점수를 기록하려면 통증 부위를 입력합니다.")
+        if self.stop_reason is not None and self.completion_status != "stopped":
+            raise ValueError("중단 이유는 동작을 중단한 경우에만 기록합니다.")
+        if self.pain_onset is not None and "none" in self.pain_phases:
+            raise ValueError("통증 시작 시점은 통증 없음과 함께 기록할 수 없습니다.")
+        return self
 
 
 class AnalysisCreate(Contract):
@@ -119,16 +184,30 @@ class AnalysisCreate(Contract):
 
 class SessionCreate(Contract):
     request_id: Identifier
-    captured_at: datetime
+    # New records are calendar dates; legacy timestamps retain their exact canonical form.
+    captured_at: date | datetime
     movement_id: MovementId = "shoulder_flexion"
     setup: CaptureSetup
     video_id: Identifier | None = None
     analysis_id: Identifier | None = None
     symptoms: Symptoms = Field(default_factory=Symptoms)
 
+    @field_validator("captured_at", mode="before")
+    @classmethod
+    def parse_record_date(cls, value):
+        if isinstance(value, str):
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                return date.fromisoformat(value)
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if isinstance(value, (date, datetime)):
+            return value
+        raise ValueError("기록 날짜는 연도-월-일 형식으로 입력합니다.")
+
     @field_validator("captured_at")
     @classmethod
-    def require_timezone(cls, value: datetime) -> datetime:
+    def require_timezone(cls, value: date | datetime) -> date | datetime:
+        if not isinstance(value, datetime):
+            return value
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("촬영 시각에 시간대가 필요합니다.")
         return value.astimezone(ZoneInfo("Asia/Seoul"))
@@ -217,6 +296,8 @@ class VideoResponse(Contract):
     thumbnail_url: str
     codec: Literal["h264", "hevc"] | None = None
     validation: Literal["full_decode_passed"] | None = None
+    # Old uploads retain their response shape and must not imply frame/time alignment.
+    pain_timeline_verified: bool = False
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
@@ -243,6 +324,17 @@ class AnalysisResponse(Contract):
     updated_at: str
 
 
+class PainOnsetObservation(Contract):
+    analysis_id: Identifier | None
+    time_s: float = Field(ge=0, le=60)
+    frame_time_s: float | None = Field(default=None, ge=0)
+    angle_deg: float | None = Field(default=None, ge=0, le=180)
+    angle_reference: Literal["camera_vertical"] = "camera_vertical"
+    status: Literal["available", "unavailable"]
+    reason: str | None = None
+    sampling_delta_s: float | None = Field(default=None, ge=0)
+
+
 class SessionResponse(Contract):
     id: Identifier
     participant_id: Identifier
@@ -259,6 +351,7 @@ class SessionResponse(Contract):
     analysis: AnalysisResponse | None
     analysis_history: list[AnalysisResponse]
     comparison_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    pain_onset_observation: PainOnsetObservation | None = None
 
 
 class SessionListResponse(Contract):

@@ -19,9 +19,10 @@ from starlette.concurrency import run_in_threadpool
 from backend import db
 from backend.auth import CurrentMember, assert_current_member, current_member, router as auth_router
 from backend.capture_checks import CaptureCheckService, router as capture_checks_router
+from backend.pain_events import router as pain_events_router, session_pain_onset, validate_pain_onset
 from backend.schemas import (
     AnalysisCreate, AnalysisResponse, CaptureSetup, HealthResponse, MovementCatalogResponse,
-    SessionCreate, SessionListResponse, SessionPatch, SessionResponse, VideoResponse,
+    SessionCreate, SessionListResponse, SessionPatch, SessionResponse, SYMPTOM_ADDITIVE_FIELDS, VideoResponse,
 )
 from backend.settings import DATA_DIR, MAX_BYTES, movement_catalog, resolve_protocol
 from backend.video import VideoError, validate_and_prepare
@@ -39,6 +40,11 @@ def request_value(payload) -> dict:
             value["setup"].pop(field, None)
     if value["setup"].get("capture_protocol") is None:
         value["setup"].pop("capture_protocol", None)
+    symptoms = getattr(payload, "symptoms", None)
+    if symptoms is not None:
+        for field in SYMPTOM_ADDITIVE_FIELDS:
+            if field not in symptoms.model_fields_set:
+                value["symptoms"].pop(field, None)
     return value
 
 
@@ -84,6 +90,8 @@ def session_public(connection, row):
         WHERE sa.session_id=? AND v.owner_user_id=? ORDER BY sa.linked_at DESC""", (row["id"], owner)).fetchall()
     value["analysis_history"] = [analysis_public(item) for item in histories]
     value["comparison_key"] = comparison_key(value)
+    if value["symptoms"].get("pain_onset") is not None:
+        value["pain_onset_observation"] = session_pain_onset(connection, value)
     return value
 
 
@@ -131,6 +139,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                        allow_headers=["Content-Type", "Authorization", "Range"], allow_credentials=False)
     app.include_router(auth_router)
     app.include_router(capture_checks_router)
+    app.include_router(pain_events_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, error: RequestValidationError):
@@ -276,6 +285,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     raise HTTPException(409, "저장 재시도의 내용이 변경되었습니다. 기존 요청을 먼저 확인하세요.")
                 return session_public(connection, previous)
             validate_link(connection, payload.video_id, payload.analysis_id, value["setup"], member.id)
+            validate_pain_onset(connection, value["symptoms"], payload.video_id, member.id)
             protocol = resolve_protocol(payload.movement_id, payload.setup.capture_protocol)
             if payload.analysis_id:
                 linked = required(connection, "analyses", payload.analysis_id, member.id)
@@ -306,6 +316,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             analysis_id = updates.get("analysis_id", current["analysis_id"])
             validate_link(connection, current["video_id"], analysis_id, setup, member.id)
             symptoms, timestamp = updates.get("symptoms", json.loads(current["symptoms"])), db.now()
+            validate_pain_onset(connection, symptoms, current["video_id"], member.id)
             protocol = resolve_protocol(current["movement_id"], setup.get("capture_protocol"))
             if analysis_id:
                 linked = required(connection, "analyses", analysis_id, member.id)
