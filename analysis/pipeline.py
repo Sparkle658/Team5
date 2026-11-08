@@ -18,13 +18,10 @@ from analysis.markers import ThoraxMarkerTracker
 from analysis.metrics import (DEGREE_METRICS, METRICS, REPETITION_REFERENCE, add_time_series,
                               apply_marker_baseline, calculate_metrics, shoulder_projection, summarize)
 from analysis.pose import PoseEstimator
+from analysis.protocols import COMFORT_FLEXION_PROTOCOL, MOVEMENT_PROTOCOLS, RAISED_FLEXION_PROTOCOL, resolve_protocol
 from analysis.video_frames import inspect_video, iter_frames
 
-# Same 2D metric computation; the protocol records which camera view and movement it measured.
-MOVEMENT_PROTOCOLS = {"shoulder_flexion": "upper-body-side-v2", "shoulder_abduction": "upper-body-front-abduction-v1"}
-
-
-def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "right"], facing_direction: Literal["left", "right"], progress: Callable[[float], None] | None = None, estimator=None, reference_mode: Literal["none", "aruco_pair"] = "none", movement_id: str = "shoulder_flexion") -> dict:
+def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "right"], facing_direction: Literal["left", "right"], progress: Callable[[float], None] | None = None, estimator=None, reference_mode: Literal["none", "aruco_pair"] = "none", movement_id: str = "shoulder_flexion", capture_protocol: str | None = None) -> dict:
     started = time.perf_counter()
     video_path, output_dir = Path(video_path), Path(output_dir)
     if side not in ("left", "right") or facing_direction not in ("left", "right"):
@@ -33,6 +30,7 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
         raise ValueError("상체 기준 모드는 none/aruco_pair이어야 합니다.")
     if movement_id not in MOVEMENT_PROTOCOLS:
         raise ValueError("지원하지 않는 동작입니다.")
+    protocol = resolve_protocol(movement_id, capture_protocol)
     # Front view: the arm moves in the image plane, so the camera-vertical arm angle is the
     # abduction angle. Side-of-chest markers are not visible from the front.
     if movement_id == "shoulder_abduction" and reference_mode != "none":
@@ -93,6 +91,10 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
             if progress and index % 15 == 0:
                 progress(min(0.99, (timestamp + duration) / info.duration))
     marker_baseline = apply_marker_baseline(rows, info.duration)
+    if protocol == RAISED_FLEXION_PROTOCOL:
+        marker_baseline["pose"] = "raised_arm"
+    elif protocol == COMFORT_FLEXION_PROTOCOL:
+        marker_baseline["pose"] = "comfortable_rest"
     add_time_series(rows)
     frame_fields = ["frame", "time_s", "duration_s", "side", "facing_direction", "reference_mode", "repetition_reference"]
     frame_fields += [f"{metric}_{kind}" for metric in METRICS for kind in ("raw", "smooth", "reasons")]
@@ -113,8 +115,8 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
                     record[f"{metric}_velocity_{kind}_deg_s"] = row["velocity"][kind][metric]
                 record[f"{metric}_velocity_reason"] = row["velocity_reasons"].get(metric)
             writer.writerow(record)
-    result = summarize(rows, info.duration)
-    result["versions"]["protocol"] = MOVEMENT_PROTOCOLS[movement_id]
+    result = summarize(rows, info.duration, protocol=protocol)
+    result["versions"]["protocol"] = protocol
     representative_reference = "arm_trunk_angle_deg"
     usable = [rep for rep in result["repetitions"] if rep["metrics"][representative_reference]["valid"]]
     if not usable:
@@ -123,10 +125,15 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
     representative_index = None
     representative_frame_index = fallback_index
     artifact_warnings = []
-    if usable:
+    selected_index = None
+    if protocol == COMFORT_FLEXION_PROTOCOL and result.get("global_peak"):
+        selected_index = result["global_peak"]["frame"]
+        representative_reference = REPETITION_REFERENCE
+    elif usable:
         middle = float(np.median([rep["metrics"][representative_reference]["value"] for rep in usable]))
         selected = min(usable, key=lambda rep: abs(rep["metrics"][representative_reference]["value"] - middle))
         selected_index = selected["metrics"][representative_reference]["sample_frame"]
+    if selected_index is not None:
         try:
             decoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(video_path), "-map", f"0:{info.stream_index}", "-vf", f"select=eq(n\\,{selected_index})", "-frames:v", "1", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"], capture_output=True, check=True, timeout=120)
             representative = np.frombuffer(decoded.stdout, np.uint8).reshape(info.height, info.width, 3)
@@ -152,14 +159,20 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
                   reference_mode=reference_mode, marker_baseline=marker_baseline, marker_runtime_error=marker_runtime_error,
                   processing_seconds=time.perf_counter() - started, artifacts=artifacts, artifact_warnings=artifact_warnings,
                   representative_peak_frame=representative_index, representative_frame=representative_frame_index,
-                  representative_is_completed_rep_peak=representative_index is not None,
-                  representative_series="smooth" if representative_index is not None else "raw",
+                  representative_is_completed_rep_peak=(bool(result.get("global_peak", {}).get("in_completed_repetition")) if protocol == COMFORT_FLEXION_PROTOCOL and result.get("global_peak") else representative_index is not None),
+                  representative_series=result.get("metric_series", "smooth") if representative_index is not None else "raw",
                   representative_reference=representative_reference,
                   packages=packages, model_manifest=getattr(estimator, "manifest", None),
                   limitations=["2d_projection_only", "upper_body_landmarks_only", "camera_direction_not_verified",
                                "camera_elevation_is_not_thorax_relative_rom", "thorax_markers_are_clothing_surface_proxy_not_spine",
                                "head_shoulder_proxy_not_cva", "shoulder_rise_is_not_scapular_rotation",
                                "engineering_quality_not_accuracy_probability", "measurement_error_not_yet_validated"])
+    if protocol in (RAISED_FLEXION_PROTOCOL, COMFORT_FLEXION_PROTOCOL):
+        result["limitations"].append("raw_landmark_jitter_affects_peak_and_speed")
+    if protocol == COMFORT_FLEXION_PROTOCOL:
+        result["limitations"].extend(["observed_range_not_maximum_possible_rom", "partial_motion_has_no_inferred_pain_cause"])
+        artifacts["attempts"] = "attempts.json"
+        (output_dir / "attempts.json").write_text(json.dumps(result["attempts"], ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
     (output_dir / "repetitions.json").write_text(json.dumps(result["repetitions"], ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
     temporary = output_dir / "result.json.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
@@ -177,9 +190,11 @@ def main() -> None:
     parser.add_argument("--facing-direction", choices=("left", "right"), required=True)
     parser.add_argument("--reference-mode", choices=("none", "aruco_pair"), default="none")
     parser.add_argument("--movement", choices=tuple(MOVEMENT_PROTOCOLS), default="shoulder_flexion")
+    parser.add_argument("--capture-protocol", choices=(RAISED_FLEXION_PROTOCOL, COMFORT_FLEXION_PROTOCOL), default=None)
     args = parser.parse_args()
     result = analyze_video(args.video, args.output, args.side, args.facing_direction,
-                           reference_mode=args.reference_mode, movement_id=args.movement)
+                           reference_mode=args.reference_mode, movement_id=args.movement,
+                           capture_protocol=args.capture_protocol)
     print(json.dumps(result["metrics"], ensure_ascii=False, indent=2))
 
 

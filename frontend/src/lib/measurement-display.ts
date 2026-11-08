@@ -4,15 +4,19 @@ export const metricNames: Record<string, string> = {
   arm_trunk_angle_deg: '팔–몸통 각도',
   trunk_tilt_deg: '몸통 전체 기울기',
   head_trunk_angle_deg: '머리–몸통 상대 기울기',
-  arm_elevation_deg: '팔 거상각 · 화면 수직 기준',
+  arm_elevation_deg: '팔 거상각',
   elbow_angle_deg: '팔꿈치 각도',
   shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
 };
 
+export function isUpperBodyMetric(version?: string): boolean {
+  return version === 'upper-body-2d-v2' || version === 'upper-body-2d-raised-raw-v1' || version === 'upper-body-2d-comfort-raw-v1';
+}
+
 /** Select by measurement definition, never replace a failed relative angle with a global angle. */
 export function armMetricKey(record?: Session | null): string {
   const result = record?.analysis?.result;
-  return result?.versions.metric === 'upper-body-2d-v2' && (result.reference_mode ?? record?.setup.reference_mode ?? 'none') === 'none'
+  return isUpperBodyMetric(result?.versions.metric) && (result?.reference_mode ?? record?.setup.reference_mode ?? 'none') === 'none'
     ? 'arm_elevation_deg' : 'arm_trunk_angle_deg';
 }
 
@@ -22,7 +26,7 @@ export const THORAX_METRIC_KEYS = ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'hea
 /** v1 analyses used a shoulder–pelvis axis, so their trunk metrics are real values and stay visible. */
 export function isMarkerFree(analysis?: Analysis | null, referenceMode?: string): boolean {
   const result = analysis?.result;
-  if (result && result.versions.metric !== 'upper-body-2d-v2') return false;
+  if (result && !isUpperBodyMetric(result.versions.metric)) return false;
   return (result?.reference_mode ?? referenceMode ?? 'none') === 'none';
 }
 
@@ -33,8 +37,8 @@ export function shownMetricKeys(keys: string[], analysis?: Analysis | null, refe
 
 export function metricLabel(key: string, analysis?: Analysis | null): string {
   // Front-view abduction reuses the camera-vertical arm angle; it is the abduction angle there.
-  if (key === 'arm_elevation_deg' && analysis?.result?.versions.protocol === 'upper-body-front-abduction-v1') return '팔 외전각 · 화면 수직 기준';
-  if (analysis?.result?.versions.metric === 'upper-body-2d-v2') {
+  if (key === 'arm_elevation_deg' && analysis?.result?.versions.protocol === 'upper-body-front-abduction-v1') return '팔 외전각';
+  if (isUpperBodyMetric(analysis?.result?.versions.metric)) {
     const labels: Record<string, string> = {
       arm_trunk_angle_deg: '팔–흉곽 표식축 각도',
       trunk_tilt_deg: '흉곽 표식축 기울기',

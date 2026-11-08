@@ -20,6 +20,9 @@ from typing import Any
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
+from analysis.protocols import COMFORT_FLEXION_PROTOCOL, RAISED_FLEXION_PROTOCOL
+from analysis.metrics import COMFORT_METRIC_VERSION, RAISED_METRIC_VERSION
+
 
 METRICS = {
     "arm_trunk_angle_deg": "팔–몸통 각도",
@@ -72,6 +75,8 @@ QUALITY_REASON_LABELS = {
     "timestamp_gap_at_least_0.5_seconds": "영상 시각 간격이 0.5초 이상 끊김",
     "degenerate_joint_vector": "관절 위치가 겹쳐 각도를 계산할 수 없음",
     "baseline_missing_or_not_still": "처음 3초의 기준 자세가 부족하거나 움직임이 큼",
+    "raised_baseline_missing_or_not_still": "처음 3초의 팔을 올린 기준 자세가 부족하거나 움직임이 큼",
+    "lowered_position_not_reached": "팔을 내린 위치에 도달하지 않아 반복에서 제외함",
     "missing_near_peak": "팔 최대 거상 부근에 검출 누락 있음",
     "missing_at_peak": "팔 최대 거상 시점의 관절이 보이지 않음",
     "insufficient_valid_duration": "유효 분석 구간이 70% 미만임",
@@ -84,7 +89,7 @@ QUALITY_REASON_LABELS = {
     "fewer_than_three_repetitions": "유효 반복이 3회 미만임",
     "tracking_gap_at_least_0.5_seconds": "반복 중 관절 검출이 0.5초 이상 끊김",
     "movement_shorter_than_0.5_seconds": "동작이 0.5초보다 짧음",
-    "incomplete_repetition": "팔을 내리기 전에 영상이 종료됨",
+    "incomplete_repetition": "해당 프로토콜의 한 반복을 마치기 전에 영상이 종료됨",
 }
 SETUP_LABELS = {
     "side": "측정 팔",
@@ -122,6 +127,15 @@ def _result(session: dict[str, Any]) -> dict[str, Any]:
     return _dict(_dict(session.get("analysis")).get("result"))
 
 
+def _baseline_description(session: dict[str, Any]) -> str:
+    protocol = _dict(_result(session).get("versions")).get("protocol") or session.get("protocol_version") or _dict(session.get("setup")).get("capture_protocol")
+    if protocol == COMFORT_FLEXION_PROTOCOL:
+        return "기준 자세: 녹화 시작의 편안한 자세. 정지 구간이 부족하거나 반복을 끝내지 못해도 관찰된 움직임을 보존합니다. 각도 목표·통과 기준 없이 편안하게 수행한 범위를 기록하며 실제 최대 가동범위를 확정하지 않습니다."
+    if protocol == RAISED_FLEXION_PROTOCOL:
+        return "기준 자세: 녹화 첫 3초 동안 팔을 올린 자세. 시작 대비 값은 이 자세와의 차이이며 팔을 내린 중립 자세 대비 변화가 아닙니다. 반복 1회는 올린 상태 → 내림 → 다시 올림입니다."
+    return "기준 자세: 녹화 첫 3초 동안 팔을 내린 자세. 반복 1회는 내린 상태 → 올림 → 다시 내림입니다."
+
+
 def _metric(session: dict[str, Any], name: str) -> dict[str, Any]:
     return _dict(_dict(_result(session).get("metrics")).get(name))
 
@@ -150,7 +164,7 @@ def comparison_key(session: dict[str, Any]) -> str:
         "movement_id": session.get("movement_id"),
         "protocol_version": (
             _dict(_result(session).get("versions")).get("protocol")
-            or session.get("protocol_version") or setup.get("protocol_version")
+            or session.get("protocol_version") or setup.get("capture_protocol") or setup.get("protocol_version")
         ),
         "setup": conditions,
         "versions": _dict(_result(session).get("versions")),
@@ -198,7 +212,8 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
         "comparison_key", *SETUP_LABELS, "capture_notes", "pain_before", "pain_during",
         "pain_regions", "group_pain", "neck_pain", "arm_tingling", "situations",
         "treatments", "exercise", "notes", "versions", "processing_seconds",
-        "repetition_reference", "dynamics", "marker_baseline",
+        "repetition_reference", "dynamics", "marker_baseline", "capture_protocol", "protocol_version", "baseline_reference",
+        "observed_motion", "movement_attempts", "observed_max_angle_deg", "observed_max_time_s", "observed_completed_count", "observed_partial_count",
     ]
     metric_fields = (
         "value", "baseline", "change", "unit", "reference", "status", "valid_duration_ratio",
@@ -214,6 +229,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
         symptoms = _dict(session.get("symptoms"))
         analysis = _dict(session.get("analysis"))
         result = _result(session)
+        observed = _dict(result.get("observed_motion"))
         row = {
             "session_id": session.get("id"),
             "participant_id": session.get("participant_id"),
@@ -236,6 +252,15 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "repetition_reference": result.get("repetition_reference"),
             "dynamics": result.get("dynamics"),
             "marker_baseline": result.get("marker_baseline"),
+            "capture_protocol": setup.get("capture_protocol"),
+            "protocol_version": _dict(result.get("versions")).get("protocol") or session.get("protocol_version"),
+            "baseline_reference": result.get("baseline_reference"),
+            "observed_motion": result.get("observed_motion"),
+            "movement_attempts": result.get("attempts"),
+            "observed_max_angle_deg": observed.get("max_angle_deg"),
+            "observed_max_time_s": observed.get("max_time_s"),
+            "observed_completed_count": observed.get("completed_count"),
+            "observed_partial_count": observed.get("partial_count"),
         }
         for name in METRICS:
             metric = _metric(session, name)
@@ -303,7 +328,7 @@ def _unit(name: str) -> str:
 
 
 def _metric_label(session: dict, name: str) -> str:
-    if _dict(_result(session).get("versions")).get("metric") == "upper-body-2d-v2":
+    if _dict(_result(session).get("versions")).get("metric") in ("upper-body-2d-v2", RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION):
         labels = {"arm_trunk_angle_deg": "팔–흉곽 표식축 각도", "trunk_tilt_deg": "흉곽 표식축 기울기",
                   "head_trunk_angle_deg": "머리–흉곽 표식축 상대 기울기"}
         return labels.get(name, METRICS[name])
@@ -339,6 +364,13 @@ def _representative_image(data_dir: Path, session: dict[str, Any]) -> tuple[Path
         path = _artifact_path(data_dir, "analyses", analysis_id, "representative.jpg")
         if path is not None:
             peak_frame = _result(session).get("representative_peak_frame")
+            if _dict(_result(session).get("versions")).get("metric") == COMFORT_METRIC_VERSION:
+                caption = (
+                    f"분석 대표 프레임 · 전체 영상에서 관찰된 팔 최대각 시점 (프레임 {peak_frame}, 부분 동작 포함)"
+                    if peak_frame is not None
+                    else "분석 대표 프레임 · 관찰 최대각 시점은 확보되지 않았습니다."
+                )
+                return path, caption
             caption = (
                 f"분석 대표 프레임 · 유효 반복의 팔 최대 거상 시점 (프레임 {peak_frame})"
                 if peak_frame is not None
@@ -556,13 +588,33 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
             ("LINEBELOW", (0, 1), (-1, -1), .3, colors.HexColor("#e2e8f0")),
         ]))
         story.extend([table, Spacer(1, 6)])
-        upper_body = _dict(result.get("versions")).get("metric") == "upper-body-2d-v2"
-        story.append(_paragraph(
-            ("대표값은 유효 반복의 중앙값입니다. 상체 v2의 반복은 화면 수직 기준 팔 각도로 구분하며, "
-             "표식 상대각의 최대 시점에 흉곽·머리·어깨 상승을 함께 기록합니다. 어깨 상승의 배수 단위는 기준 표식 간격 대비입니다. "
-             if upper_body else "대표값은 유효 반복의 중앙값이며, 몸통·머리는 각 반복의 팔 최대 거상 시점 값입니다. ")
-            + "시작 대비 값은 반복별 변화량의 중앙값입니다. —는 측정값 또는 기준 자세가 없음을 뜻합니다.", small,
-        ))
+        story.append(_paragraph(_baseline_description(session), small))
+        version = _dict(result.get("versions")).get("metric")
+        upper_body = version in ("upper-body-2d-v2", RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION)
+        if version == COMFORT_METRIC_VERSION:
+            story.append(_paragraph("편안한 범위 프로토콜의 팔 거상각 대표값은 완료 여부와 무관하게 전체 영상에서 관찰된 최대각입니다. 완료 반복과 부분 동작을 구분하고, 원인이 통증인지는 사용자 보고로 남깁니다. —는 측정값 또는 기준 자세가 없음을 뜻합니다.", small))
+            observed = _dict(result.get("observed_motion"))
+            if observed:
+                story.append(_paragraph(f"관찰 최대 팔 각도 {_decimal(observed.get('max_angle_deg'))} · 영상 {_decimal(observed.get('max_time_s'), '초')} · 완료 동작 {_text(observed.get('completed_count'))}회 · 부분 동작 {_text(observed.get('partial_count'))}회", base))
+            for attempt in result.get("attempts", []):
+                kind = "완료" if attempt.get("status") == "completed" else "부분 동작"
+                cause = {"recording_ended_before_return": "복귀 전 영상 종료", "tracking_gap": "관절 검출 누락",
+                         "return_not_observed": "시작 위치로 복귀가 관찰되지 않음"}.get(attempt.get("reason"), "")
+                phases = []
+                for key, label in (("ascent", "상승"), ("descent", "하강")):
+                    phase = _dict(attempt.get(key))
+                    if phase.get("valid"):
+                        phases.append(f"{label} 관찰 구간 {_decimal(phase.get('duration_s'), '초')}, 평균 속력 {_decimal(phase.get('mean_speed_deg_s'), '°/초')}")
+                story.append(_paragraph(f"동작 {attempt.get('attempt_no')} · {kind}{' · ' + cause if cause else ''} · {_decimal(attempt.get('start_time_s'), '초')}–{_decimal(attempt.get('end_time_s'), '초')} · 관찰 최고 {_decimal(attempt.get('peak_angle_deg'))}" + (" · " + " / ".join(phases) if phases else ""), small))
+        else:
+            story.append(_paragraph(
+                ("대표값은 유효 반복의 중앙값입니다. 상체 v2의 반복은 화면 수직 기준 팔 각도로 구분하며, "
+                 "표식 상대각의 최대 시점에 흉곽·머리·어깨 상승을 함께 기록합니다. 어깨 상승의 배수 단위는 기준 표식 간격 대비입니다. "
+                 if upper_body else "대표값은 유효 반복의 중앙값이며, 몸통·머리는 각 반복의 팔 최대 거상 시점 값입니다. ")
+                + "시작 대비 값은 반복별 변화량의 중앙값입니다. —는 측정값 또는 기준 자세가 없음을 뜻합니다.", small,
+            ))
+        if version in (RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION):
+            story.append(_paragraph("반복 경계·각도·속도를 원시 관절 좌표에서 계산합니다. 관절 추정의 흔들림이 최대각과 속력에 영향을 줄 수 있으며 실제 촬영 자료를 이용한 오차 검증이 필요합니다.", small))
         for name, label in METRICS.items():
             quality = _dict(_metric(session, name).get("quality"))
             if not quality:

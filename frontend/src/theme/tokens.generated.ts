@@ -1,5 +1,5 @@
 // Generated from /DESIGN.md by npm run design:generate. Do not edit.
-// Source SHA-256: 0202a88078410aea59b592f78e3edfebdac6e88635133f35e40ecafcc6bf5c08
+// Source SHA-256: 645f3ae04bd621a66e63a80670bf09de2bc36d16df2ca4f990aa42b97509c8f7
 
 export const tokens = {
   "colors": {

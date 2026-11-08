@@ -80,7 +80,8 @@ def process_job(data_dir: Path, job: dict, estimator):
         result = analyze_video(source, temporary, side=setup["side"],
                                facing_direction=setup["facing_direction"], progress=progress, estimator=estimator,
                                reference_mode=setup.get("reference_mode", "none"),
-                               movement_id=setup.get("movement_id", "shoulder_flexion"))
+                               movement_id=setup.get("movement_id", "shoulder_flexion"),
+                               capture_protocol=setup.get("capture_protocol"))
         # A malformed/nonfinite result must never become a successful API record.
         result["metrics"] = AnalysisMetrics.model_validate(result["metrics"]).model_dump(mode="json", exclude_unset=True)
         serialized = db.encode(result)

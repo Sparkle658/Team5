@@ -1,4 +1,3 @@
-// Source only: these tests were intentionally not run during implementation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { captureBlockers } from '../src/lib/quality-labels.ts';
@@ -28,4 +27,20 @@ test('frame-edge reasons map to framing, not to marker framing', () => {
 
 test('unmapped limitations fall back to one generic blocker', () => {
   assert.deepEqual(ids(['insufficient_valid_duration']), ['generic']);
+});
+
+test('comfortable early stops and partial cycles do not request repeated filming', () => {
+  const blockers = captureBlockers(['partial_motion_retained', 'baseline_missing_or_not_still', 'no_valid_repetitions',
+    'recording_ended_before_return', 'return_not_observed'], { markerFree: true, captureProtocol: 'upper-body-side-comfort-v1' });
+  assert.deepEqual(blockers, []);
+});
+
+test('comfortable partial recordings still report actual framing problems', () => {
+  const blockers = captureBlockers(['partial_motion_retained', 'baseline_missing_or_not_still', 'wrist_near_frame_edge'],
+    { markerFree: true, captureProtocol: 'upper-body-side-comfort-v1' });
+  assert.deepEqual(blockers.map(item => item.id), ['out_of_frame']);
+});
+
+test('previous protocols keep baseline and repetition guidance', () => {
+  assert.deepEqual(ids(['baseline_missing_or_not_still', 'no_valid_repetitions']), ['baseline', 'repetitions']);
 });

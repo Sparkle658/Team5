@@ -1,7 +1,7 @@
 export type Side = 'left' | 'right';
 export type ReferenceMode = 'none' | 'aruco_pair';
 export type MovementId = 'shoulder_flexion' | 'shoulder_abduction';
-export type Setup = { movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; lighting: string; clothing: string; notes: string };
+export type Setup = { capture_protocol?: 'upper-body-side-raised-v1' | 'upper-body-side-comfort-v1' | null; movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; lighting: string; clothing: string; notes: string };
 export type Symptoms = { pain_before: number | null; pain_during: number | null; pain_regions: string[]; group_pain: Record<string, number | null>; neck_pain: boolean | null; arm_tingling: boolean | null; situations: string[]; treatments: string[]; exercise: string; notes: string };
 export type LocalVideo = { uri: string; name: string; size: number; mimeType: string; requestId: string; duration?: number; capturedAt: string };
 export type Video = { id: string; original_filename: string; duration_seconds: number; width: number; height: number; rotation: number; size_bytes: number; playback_url: string; thumbnail_url: string };
@@ -9,10 +9,30 @@ export type Metric = { value: number | null; baseline: number | null; change: nu
 export type MotionPhase = { duration_s: number | null; mean_velocity_deg_s: number | null; mean_speed_deg_s: number | null; observed_span_s: number; valid: boolean; reason: string | null; range_fully_traversed: boolean | null };
 export type MotionRepetition = { rep_no: number; ascent: MotionPhase; descent: MotionPhase; ascent_0_60: MotionPhase; ascent_60_120: MotionPhase; descent_0_60: MotionPhase; descent_60_120: MotionPhase };
 export type MotionDynamics = { reference: string; series: string; velocity_unit: string; time_unit: string; repetitions: MotionRepetition[]; interpretation: string };
-export type Analysis = { id: string; video_id: string; status: 'queued' | 'processing' | 'completed' | 'failed'; progress: number; error: string | null; result: { metrics: Record<string, Metric>; repetitions: unknown[]; versions: Record<string, string>; reference_mode?: ReferenceMode; repetition_reference?: string; dynamics?: MotionDynamics } | null };
+export type MotionAttempt = { attempt_no: number; status: 'completed' | 'partial'; reason: string | null; start_time_s: number; end_time_s: number; peak_time_s: number; peak_angle_deg: number; excursion_deg: number; ascent: MotionPhase; descent: MotionPhase };
+export type ObservedMotion = { max_angle_deg: number | null; max_time_s: number | null; min_angle_deg: number | null; excursion_deg: number | null; tracked_ratio: number; status: 'available' | 'caution' | 'unavailable'; reasons: string[]; reference: string; scope: string; completed_count: number; partial_count: number };
+export type Analysis = { id: string; video_id: string; status: 'queued' | 'processing' | 'completed' | 'failed'; progress: number; error: string | null; result: { metrics: Record<string, Metric>; repetitions: unknown[]; versions: Record<string, string>; reference_mode?: ReferenceMode; repetition_reference?: string; dynamics?: MotionDynamics; observed_motion?: ObservedMotion; attempts?: MotionAttempt[] } | null };
 export type SessionInput = { request_id: string; captured_at: string; movement_id: string; setup: Setup; video_id: string | null; analysis_id: string | null; symptoms: Symptoms };
 export type Session = Omit<SessionInput, 'request_id'> & { id: string; participant_id: string; analysis: Analysis | null; video: Video | null; analysis_history: Analysis[]; comparison_key: string };
 export type Movements = { movements: { id: string; name: string; enabled: boolean; description?: string; instructions?: string[]; protocol_version?: string }[]; limits: { max_bytes: number; max_duration_seconds: number; extensions: string[] } };
 export type Draft = { requestId: string; capturedAt: string; captureFileRequestId?: string | null; setup: Setup; symptoms: Symptoms; localVideo: LocalVideo | null; video: Video | null; analysis: Analysis | null; analysisRequestId: string; step: number; pendingSave: SessionInput | null };
 export type Member = { id: string; email: string; nickname: string };
 export type AuthResult = { user: Member; token: string; expires_at: string };
+
+export type CaptureCheckStage = 'down' | 'raised' | 'comfortable';
+export type CaptureFrameEdge = 'left' | 'right' | 'top' | 'bottom';
+export type CaptureFramingIssue = 'boundary_clearance' | 'frame_too_large' | 'off_center' | 'frame_too_small' | 'vertical_alignment';
+export type CaptureCheckResult = {
+  request_id: string;
+  side: Side;
+  stage: CaptureCheckStage;
+  status: 'ready' | 'adjust';
+  guidance_code: 'ready' | 'person_missing' | 'multiple_people' | 'landmarks_uncertain' | 'arm_near_boundary' | 'body_near_boundary' | 'lower_arm' | 'raise_arm' | 'move_screen_left' | 'move_screen_right' | 'move_closer' | 'move_farther' | 'check_phone_height';
+  guidance_mode: 'basic' | 'directional';
+  clipped_edges: CaptureFrameEdge[];
+  framing_issue: CaptureFramingIssue | null;
+  framing_version: string;
+  model_version: string;
+  measurements: Record<string, number | null>;
+  limitations: string[];
+};

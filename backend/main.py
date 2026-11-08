@@ -18,11 +18,12 @@ from starlette.concurrency import run_in_threadpool
 
 from backend import db
 from backend.auth import CurrentMember, assert_current_member, current_member, router as auth_router
+from backend.capture_checks import CaptureCheckService, router as capture_checks_router
 from backend.schemas import (
     AnalysisCreate, AnalysisResponse, CaptureSetup, HealthResponse, MovementCatalogResponse,
     SessionCreate, SessionListResponse, SessionPatch, SessionResponse, VideoResponse,
 )
-from backend.settings import DATA_DIR, MAX_BYTES, PROTOCOL_VERSIONS, movement_catalog
+from backend.settings import DATA_DIR, MAX_BYTES, movement_catalog, resolve_protocol
 from backend.video import VideoError, validate_and_prepare
 
 
@@ -31,11 +32,13 @@ def fingerprint(value) -> str:
 
 
 def request_value(payload) -> dict:
-    """Preserve older retry hashes when the client omitted reference_mode or movement_id."""
+    """Preserve older retry hashes when a client omitted subsequently added fields."""
     value = payload.model_dump(mode="json", exclude={"request_id"})
     for field in ("reference_mode", "movement_id"):
         if field not in payload.setup.model_fields_set:
             value["setup"].pop(field, None)
+    if value["setup"].get("capture_protocol") is None:
+        value["setup"].pop("capture_protocol", None)
     return value
 
 
@@ -116,13 +119,18 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app):
         db.initialize(storage)
-        yield
+        try:
+            yield
+        finally:
+            _app.state.capture_check_service.shutdown()
 
     app = FastAPI(title="Team5 움직임 기록", lifespan=lifespan)
     app.state.data_dir = storage
+    app.state.capture_check_service = CaptureCheckService()
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PATCH", "DELETE"],
                        allow_headers=["Content-Type", "Authorization", "Range"], allow_credentials=False)
     app.include_router(auth_router)
+    app.include_router(capture_checks_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, error: RequestValidationError):
@@ -134,7 +142,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @app.middleware("http")
     async def private_response(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith(("/auth", "/videos", "/analyses", "/sessions", "/reports")):
+        if request.url.path.startswith(("/auth", "/videos", "/analyses", "/sessions", "/reports", "/capture-checks")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
             existing_vary = response.headers.get("Vary")
@@ -268,7 +276,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     raise HTTPException(409, "저장 재시도의 내용이 변경되었습니다. 기존 요청을 먼저 확인하세요.")
                 return session_public(connection, previous)
             validate_link(connection, payload.video_id, payload.analysis_id, value["setup"], member.id)
-            protocol = PROTOCOL_VERSIONS[payload.movement_id]
+            protocol = resolve_protocol(payload.movement_id, payload.setup.capture_protocol)
             if payload.analysis_id:
                 linked = required(connection, "analyses", payload.analysis_id, member.id)
                 if linked["result"]:
@@ -298,8 +306,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             analysis_id = updates.get("analysis_id", current["analysis_id"])
             validate_link(connection, current["video_id"], analysis_id, setup, member.id)
             symptoms, timestamp = updates.get("symptoms", json.loads(current["symptoms"])), db.now()
-            connection.execute("UPDATE sessions SET setup=?,symptoms=?,analysis_id=?,updated_at=? WHERE id=?",
-                               (db.encode(setup), db.encode(symptoms), analysis_id, timestamp, session_id))
+            protocol = resolve_protocol(current["movement_id"], setup.get("capture_protocol"))
+            if analysis_id:
+                linked = required(connection, "analyses", analysis_id, member.id)
+                if linked["result"]:
+                    protocol = json.loads(linked["result"]).get("versions", {}).get("protocol", protocol)
+            connection.execute("UPDATE sessions SET setup=?,symptoms=?,analysis_id=?,protocol_version=?,updated_at=? WHERE id=?",
+                               (db.encode(setup), db.encode(symptoms), analysis_id, protocol, timestamp, session_id))
             if analysis_id:
                 connection.execute("INSERT OR IGNORE INTO session_analyses VALUES (?,?,?)", (session_id, analysis_id, timestamp))
             return session_public(connection, required(connection, "sessions", session_id, member.id))

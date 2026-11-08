@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native'
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Slider from '@react-native-community/slider'
 import Svg, { Circle, Line, Polyline } from 'react-native-svg'
 import {
@@ -29,15 +29,15 @@ import {
   RotateCcw,
   ShieldCheck,
   Settings,
-  Target,
   Video,
   X,
 } from 'lucide-react-native'
 import CameraRecorder from './camera-recorder'
+import { baselineLabel, setupForCamera, setupForReanalysis, withoutCaptureProtocol } from './lib/capture-source'
 import { CaptureInstructions } from './components/CaptureInstructions'
 import { FramingGuide } from './components/FramingGuide'
 import { MovementTiming } from './components/MovementTiming'
-import { armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
+import { isUpperBodyMetric, armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
 import * as DocumentPicker from 'expo-document-picker'
 import { CapturePreview } from './components/CapturePreview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
@@ -130,7 +130,7 @@ function chartMetricsFor(record) {
     tilt: { ...chartMetrics.tilt, description: '이 촬영은 표식이 없어 흉곽 기울기를 계산하지 않아요.' },
     head: { ...chartMetrics.head, description: '이 촬영은 표식이 없어 머리–흉곽 상대 기울기를 계산하지 않아요.' },
   }
-  if (record?.analysis?.result?.versions.metric === 'upper-body-2d-v2') return { ...chartMetrics,
+  if (isUpperBodyMetric(record?.analysis?.result?.versions.metric)) return { ...chartMetrics,
     shoulder: { ...chartMetrics.shoulder, label: '팔·표식', description: '흉곽 표면의 표식축에 대한 팔 각도예요. 해부학적 견관절 각도가 아니에요.' },
     tilt: { ...chartMetrics.tilt, description: '팔 상대각 최대 시점의 흉곽 표식축 기울기예요. 척추 굽음각이 아니에요.' },
     head: { ...chartMetrics.head, description: '팔 상대각 최대 시점의 머리–흉곽 표식축 기울기예요. 경추 각도가 아니에요.' },
@@ -277,11 +277,6 @@ function CaptureGuidePreview({ facing, referenceMode, front, side }) {
 const helpContent = {
   1: {
     title: '촬영 준비하기',
-    steps: [
-      ['01', '휴대폰 놓기', '후면 기본 카메라를 세로로 놓고 렌즈 중심을 어깨 높이에 수평으로 고정해 주세요. 약 2m부터 거리를 조절하고 촬영 중에는 위치와 줌을 바꾸지 마세요.'],
-      ['02', '상체와 팔 전체 담기', '측정 팔이 카메라 가까운 정측면으로 서세요. 머리·귀·어깨·팔꿈치·손목·아래쪽 갈비뼈와 머리 위까지 움직이는 팔이 화면 안에 있어야 해요. 골반과 다리는 필요하지 않아요.'],
-      ['03', '자연스럽게 움직이기', '10초 준비 후 녹화가 시작돼요. 첫 3초는 평소 자세로 정지한 뒤 약 2초 올리고 2초 내리기를 5회 목표로 하세요. 등을 일부러 펴거나 휴대폰을 보려고 목을 돌리지 마세요. 불편하면 중단하세요.'],
-    ],
   },
   2: {
     title: '촬영 결과 보는 법',
@@ -301,23 +296,24 @@ const helpContent = {
   },
 }
 
-function HelpModal({ visible, step, onClose }) {
+function HelpModal({ visible, step, onClose, movementId, referenceMode, side }) {
   const help = helpContent[step]
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={s.modalBackdrop}>
+      <SafeAreaProvider>
+      <SafeAreaView style={s.modalBackdrop}>
         <View style={s.modalCard}>
-          <View style={s.rowBetween}>
-            <View>
+          <View style={[s.rowBetween, { flexShrink: 0, gap: theme.space[12] }]}>
+            <View style={s.flex1}>
               <Text style={s.modalEyebrow}>도움말</Text>
               <Text style={s.modalTitle}>{help.title}</Text>
             </View>
-            <Pressable onPress={onClose} accessibilityLabel="안내 닫기" style={s.modalClose}>
+            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="안내 닫기" style={s.modalClose}>
               <X size={18} color={theme.text.secondary} />
             </Pressable>
           </View>
-          <View style={{ marginTop: theme.space[20], gap: theme.space[16] }}>
-            {help.steps.map(([number, title, text]) => (
+          <ScrollView style={{ flexShrink: 1, marginTop: theme.space[20] }} contentContainerStyle={{ gap: theme.space[16] }}>
+            {step === 1 ? <CaptureInstructions movementId={movementId} referenceMode={referenceMode} side={side} /> : help.steps.map(([number, title, text]) => (
               <View key={number} style={s.row12}>
                 <View style={s.stepNumber}><Text style={s.stepNumberText}>{number}</Text></View>
                 <View style={s.flex1}>
@@ -326,12 +322,13 @@ function HelpModal({ visible, step, onClose }) {
                 </View>
               </View>
             ))}
-          </View>
-          <Pressable onPress={onClose} style={[s.primaryButton, { marginTop: theme.space[24] }]}>
+          </ScrollView>
+          <Pressable onPress={onClose} style={[s.primaryButton, { flex: 0, flexShrink: 0, marginTop: theme.space[24] }]}>
             <Text style={s.primaryButtonText}>확인했어요</Text>
           </Pressable>
         </View>
-      </View>
+      </SafeAreaView>
+      </SafeAreaProvider>
     </Modal>
   )
 }
@@ -409,7 +406,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   // The movement decides the camera view; front-view abduction never uses thorax markers.
   const selectMovement = id => {
     setMovementId(id)
-    setSetup({ movement_id: id, ...(isFrontView(id) ? { reference_mode: 'none' } : {}) })
+    setSetup({ movement_id: id, ...(isFrontView(id) ? { reference_mode: 'none', capture_protocol: undefined } : {}) })
   }
   const captureSetup = { ...draft.setup, movement_id: movementId }
   const [showFacingOverride, setShowFacingOverride] = useState(facingMismatch)
@@ -425,7 +422,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const markerFree = metrics ? !!metrics.arm_elevation_deg && analysis.result.reference_mode !== 'aruco_pair' : (capture?.setup.reference_mode || referenceMode) === 'none'
   const summaryKeys = markerFree ? ['arm_elevation_deg', 'elbow_angle_deg'] : ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg']
   // Only the fixable causes behind metrics that are not fully usable; the full reason list stays in the record detail.
-  const blockers = metrics ? captureBlockers(metricItems.filter(key => metrics[key].quality.status !== 'available').flatMap(key => metrics[key].quality.reasons), { markerFree }).slice(0, 2) : []
+  const blockers = metrics ? captureBlockers(metricItems.filter(key => metrics[key].quality.status !== 'available').flatMap(key => metrics[key].quality.reasons), { markerFree, captureProtocol: analysis.result?.versions.protocol }).slice(0, 2) : []
   const pending = analysis && ['queued', 'processing'].includes(analysis.status)
   const blocked = !ready || !recording.ready || recording.busy || choosing || inputLocked
   const statusText = recording.busy
@@ -451,7 +448,8 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
     setCameraOpen(false)
     setInterrupted(wasInterrupted)
     setStep(2)
-    void recording.select({ uri, name: `capture-${Date.now()}.${uri.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'}` }, side, facing, !wasInterrupted, captureSetup)
+    const setup = setupForCamera({ ...captureSetup, facing_direction: facingForSide(side) })
+    void recording.select({ uri, name: uri.split('/').pop() || 'capture.mp4' }, setup.side, setup.facing_direction, true, setup)
   }
   const pickVideo = async () => {
     if (blocked || pickerOpen.current) return
@@ -463,7 +461,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         setInterrupted(false)
         setShowHelp(false)
         setStep(2)
-        await recording.select(result.assets[0], side, facing, true, captureSetup)
+        await recording.select(result.assets[0], side, facing, true, withoutCaptureProtocol(captureSetup))
       }
     } catch (error) {
       Alert.alert('영상 선택', error instanceof Error ? error.message : '영상을 선택하지 못했어요.')
@@ -526,18 +524,13 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                 <Chip label="표식 2개 사용" active={referenceMode === 'aruco_pair'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'aruco_pair' })} activeStyle={selectedSoft} />
               </View>
             </View>}
-            <CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} />
-            <CaptureInstructions referenceMode={referenceMode} movementId={movementId} />
+            {front && <><CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} /><CaptureInstructions referenceMode={referenceMode} movementId={movementId} side={side} /></>}
             <View style={s.row12}>
               <Pressable disabled={blocked} onPress={openCamera} style={[s.outlineButton, blocked && { opacity: 0.4 }]}><Video size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>영상 촬영</Text></Pressable>
               <Pressable disabled={blocked} onPress={pickVideo} style={[s.outlineButton, blocked && { opacity: 0.4 }]}><FileDown size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>갤러리에서 업로드</Text></Pressable>
             </View>
-            <View style={s.tip}>
-              <Target size={18} color={theme.action.primary} style={{ marginTop: theme.space[2] }} />
-              <Text style={s.tipText}>{catalogState.catalog?.movements.find(item => item.id === movementId)?.instructions?.join('\n') || '촬영 안내를 불러오는 중이에요. 영상 없이 증상부터 기록할 수도 있어요.'}{catalogState.catalog && `\n${catalogState.catalog.limits.extensions.join('/').toUpperCase()} · ${catalogState.catalog.limits.max_duration_seconds}초 · ${Math.round(catalogState.catalog.limits.max_bytes / 1024 / 1024)}MiB 이하`}</Text>
-            </View>
             {movementChanged && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>촬영한 영상은 {movementLabel(capture.setup.movement_id ?? 'shoulder_flexion', catalogState.catalog)} 동작이에요. 선택한 동작으로 기록하려면 다시 촬영해 주세요.</Text>}
-            {capture && !movementChanged && JSON.stringify(capture.setup) !== JSON.stringify(captureSetup) && <Pressable disabled={blocked || !!pending} onPress={() => { setStep(2); void recording.reanalyze(captureSetup) }} style={s.outlineButton}>
+            {capture && !movementChanged && JSON.stringify(capture.setup) !== JSON.stringify(setupForReanalysis(captureSetup, capture.setup)) && <Pressable disabled={blocked || !!pending} onPress={() => { setStep(2); void recording.reanalyze(captureSetup) }} style={s.outlineButton}>
               <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>선택한 영상에 촬영 조건 적용·재분석</Text>
             </Pressable>}
             <Pressable disabled={!capture || blocked} onPress={() => setStep(2)} style={[s.primaryButton, s.primaryShadow, (!capture || blocked) && { opacity: 0.4 }]}>
@@ -559,7 +552,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                 {(recording.busy || pending) && <ActivityIndicator color={theme.action.primary} style={{ marginTop: theme.space[8], alignSelf: 'flex-start' }} />}
               </View>
             </View>
-            {interrupted && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>촬영이 중단됐어요. 영상 확인 후 분석을 시작하거나 다시 촬영해 주세요.</Text>}
+            {interrupted && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>촬영이 중단됐어요. 촬영된 구간을 분석해요.</Text>}
             {!!(recording.error || analysis?.error) && <Text accessibilityRole="alert" style={[s.tipText, { color: theme.feedback.error.color }]}>{recording.error || analysis.error}</Text>}
             {capture && !blocked && (!analysis || analysis.status === 'failed') && <Pressable onPress={() => { setInterrupted(false); void recording.retry() }} style={s.outlineButton}>
               <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>같은 영상으로 분석 {analysis ? '재시도' : '시작'}</Text>
@@ -671,7 +664,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
           </>
         )}
       </View>
-      <HelpModal visible={showHelp} step={step} onClose={() => setShowHelp(false)} />
+      <HelpModal visible={showHelp} step={step} onClose={() => setShowHelp(false)} movementId={movementId} referenceMode={referenceMode} side={side} />
       <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} facingDirection={facing} referenceMode={referenceMode} onClose={() => setCameraOpen(false)} onRecorded={handleRecorded} />
     </View>
   )
@@ -718,7 +711,7 @@ function DetailView({ record, records, catalog, source, onBack }) {
                 <View style={{ alignItems: 'flex-end' }}><Text style={s.metricValue}>{formatMetric(value, metric?.unit)}</Text><Text style={[s.metricDelta, { color: value !== null && before !== null ? deltaColors[key] || theme.text.secondary : theme.text.secondary }]}>{value !== null && before !== null ? `${value - before > 0 ? '+' : ''}${formatMetric(value - before, metric?.unit)}` : '비교 불가'}</Text></View>
               </View>
               {metric && <>
-                <Text style={s.cardSub}>기준 자세 {formatMetric(metric.baseline, metric.unit)} · 기준 대비 {formatMetric(metric.change, metric.unit)}</Text>
+                <Text style={s.cardSub}>{baselineLabel(record.analysis?.result?.versions.protocol)} {formatMetric(metric.baseline, metric.unit)} · 기준 대비 {formatMetric(metric.change, metric.unit)}</Text>
                 <Text style={s.cardSub}>{metric.quality.status === 'available' ? '분석 가능' : metric.quality.status === 'caution' ? '주의' : '측정 불가'} · 유효 분석 구간 {(metric.quality.valid_duration_ratio * 100).toFixed(1)}% · 유효 반복 {metric.quality.valid_rep_count}회</Text>
                 <Text style={s.cardSub}>최장 누락 {metric.quality.longest_missing_seconds.toFixed(2)}초 · {metric.quality.validation_status === 'unvalidated' ? '오차 검증 전' : metric.quality.validation_status}</Text>
                 {metric.quality.reasons.map(reason => <Text key={reason} style={s.cardSub}>· {qualityReason(reason)}</Text>)}
@@ -887,7 +880,7 @@ const s = StyleSheet.create({
   brand: { fontSize: theme.fontSize[12], fontWeight: theme.fontWeight[600], letterSpacing: theme.tracking.brand, color: theme.action.primary },
   title: { marginTop: theme.space[4], fontSize: theme.fontSize[24], fontWeight: theme.fontWeight[700], letterSpacing: theme.tracking.tight, color: theme.text.primary },
   subtitle: { marginTop: theme.space[4], fontSize: theme.fontSize[14], color: theme.text.secondary },
-  iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radius[20], borderWidth: 1, borderColor: theme.border.control, backgroundColor: theme.surface.card },
+  iconButton: { width: 48, height: 48, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radius[20], borderWidth: 1, borderColor: theme.border.control, backgroundColor: theme.surface.card },
 
   pill: { flex: 1, borderRadius: theme.radius[12], paddingHorizontal: theme.space[12], paddingVertical: theme.space[8] },
   pillLabel: { fontSize: theme.fontSize[10], fontWeight: theme.fontWeight[600], letterSpacing: theme.tracking.normal, opacity: 0.7 },
@@ -948,10 +941,10 @@ const s = StyleSheet.create({
   keypoint: { position: 'absolute', width: 8, height: 8, borderRadius: theme.radius[4] },
 
   modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: theme.surface.modalBackdrop, padding: theme.space[16] },
-  modalCard: { borderRadius: theme.radius[32], backgroundColor: theme.surface.card, padding: theme.space[24] },
+  modalCard: { maxHeight: '100%', flexShrink: 1, borderRadius: theme.radius[32], backgroundColor: theme.surface.card, padding: theme.space[24] },
   modalEyebrow: { fontSize: theme.fontSize[12], fontWeight: theme.fontWeight[600], letterSpacing: theme.tracking.wide, color: theme.action.primary },
   modalTitle: { marginTop: theme.space[4], fontSize: theme.fontSize[20], fontWeight: theme.fontWeight[700], color: theme.text.primary },
-  modalClose: { borderRadius: theme.radius.pill, backgroundColor: theme.surface.muted, padding: theme.space[8] },
+  modalClose: { width: 48, height: 48, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radius.pill, backgroundColor: theme.surface.muted, padding: theme.space[8] },
   stepNumber: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radius[16], backgroundColor: theme.action.soft },
   stepNumberText: { fontSize: theme.fontSize[12], fontWeight: theme.fontWeight[700], color: theme.action.onSoft },
   stepTitle: { fontSize: theme.fontSize[14], fontWeight: theme.fontWeight[600], color: theme.text.primary },

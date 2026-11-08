@@ -8,6 +8,8 @@ export const CAPTURE_PROTOCOL = {
   maxRecordingSeconds: 59,
 } as const;
 
+export const FLEXION_MAX_REPETITIONS = 3;
+
 export type CaptureReferenceMode = 'none' | 'aruco_pair';
 
 /**
@@ -18,7 +20,7 @@ export function facingForSide(side: 'left' | 'right'): 'left' | 'right' {
   return side;
 }
 
-export const CAPTURE_SEQUENCE = '10초 준비 → 3초 편하게 정지 → 팔 앞으로 들기 5회';
+export const CAPTURE_SEQUENCE = `구도 확인 → 3초 편하게 정지 → 팔 앞으로 들기 최대 ${FLEXION_MAX_REPETITIONS}회`;
 
 /** Abduction is filmed from the front: the arm moves in the image plane and no markers are used. */
 export function isFrontView(movementId?: string | null): boolean {
