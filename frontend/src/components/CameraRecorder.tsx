@@ -1,7 +1,9 @@
 import { theme } from '../theme';
+import GuidedFlexionRecorder from './GuidedFlexionRecorder';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Speech from 'expo-speech';
 import { FramingGuide } from './FramingGuide';
@@ -11,8 +13,15 @@ import { CAPTURE_PROTOCOL, isFrontView, movementCopy, type CaptureReferenceMode 
 
 const CUE_TIMEOUT_MS = 5000;
 
-type Props = { visible: boolean; movementId?: string; side?: 'left' | 'right'; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean) => void };
-export default function CameraRecorder({ visible, movementId, side = 'right', facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
+export type RecordingTimes = { startedAt: string; endedAt: string };
+type Props = { visible: boolean; movementId?: string; side?: 'left' | 'right'; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean, times?: RecordingTimes) => void };
+export default function CameraRecorder(props: Props) {
+  if (!props.visible) return null;
+  if (props.movementId !== 'shoulder_abduction') return <GuidedFlexionRecorder side={props.side} onClose={props.onClose} onRecorded={props.onRecorded} />;
+  return <LegacyCameraRecorder {...props} />;
+}
+
+function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
   const copy = movementCopy(movementId);
   const frontView = isFrontView(movementId);
   const [localFacingDirection, setLocalFacingDirection] = useState<'left' | 'right'>('right');
@@ -37,7 +46,7 @@ export default function CameraRecorder({ visible, movementId, side = 'right', fa
   const active = useRef(false);
   const [speechUnavailable, setSpeechUnavailable] = useState(false);
   const recordedHandler = useRef(onRecorded);
-  recordedHandler.current = onRecorded;
+  useEffect(() => { recordedHandler.current = onRecorded; }, [onRecorded]);
 
   const clearTimers = () => {
     // Invalidates any cue sequence still awaiting speech, so it cannot resume in a later recording.
@@ -83,10 +92,6 @@ export default function CameraRecorder({ visible, movementId, side = 'right', fa
   };
 
   useEffect(() => {
-    if (!visible) {
-      finish(true);
-      setReady(false);
-    }
     return () => {
       cancel.current = true;
       clearTimers();
@@ -117,13 +122,15 @@ export default function CameraRecorder({ visible, movementId, side = 'right', fa
     setMoving(false);
     void runMovementCues();
     try {
+      const startedAt = new Date().toISOString();
       const result = await camera.current.recordAsync({
         maxDuration: CAPTURE_PROTOCOL.maxRecordingSeconds,
         ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
       });
+      const endedAt = new Date().toISOString();
       if (!cancel.current && result?.uri) {
         clearTimers();
-        recordedHandler.current(result.uri, interrupted.current);
+        recordedHandler.current(result.uri, interrupted.current, { startedAt, endedAt });
       }
     } catch (e) {
       if (!cancel.current) {
@@ -215,10 +222,13 @@ export default function CameraRecorder({ visible, movementId, side = 'right', fa
 
   const frame = containFrame(size.width, size.height, 9, 16);
   const width = frame.width;
-  return <Modal visible={visible} animationType="slide" onRequestClose={() => { finish(true); onClose(); }}>
+  return <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { finish(true); onClose(); }}>
+    {/* A native modal measures insets in its own window, not the screen beneath it. */}
+    <SafeAreaProvider>
     <SafeAreaView style={s.screen}>
-      <View style={s.header}><Text style={s.title}>{copy.title}</Text><Pressable accessibilityLabel="카메라 닫기" onPress={() => { finish(true); onClose(); }}><Text style={s.close}>닫기</Text></Pressable></View>
-      {!permission?.granted ? <View style={s.permission}><Text style={s.text}>후면 카메라 사용을 허용해 주세요. 영상에는 음성을 녹음하지 않아요.</Text><Pressable style={s.button} onPress={() => permission?.canAskAgain === false ? Linking.openSettings() : requestPermission()}><Text style={s.buttonText}>카메라 권한 허용</Text></Pressable></View> : <>
+      {visible && <StatusBar style="light" />}
+      <View style={s.header}><Pressable accessibilityRole="button" accessibilityLabel="카메라 닫기" style={s.closeButton} onPress={() => { finish(true); onClose(); }}><Text style={s.close}>닫기</Text></Pressable><Text accessibilityRole="header" style={s.title}>{copy.title}</Text></View>
+      {!permission?.granted ? <ScrollView contentContainerStyle={s.permission}><Text style={s.text}>후면 카메라 사용을 허용해 주세요. 영상에는 음성을 녹음하지 않아요.</Text><Pressable style={s.button} onPress={() => permission?.canAskAgain === false ? Linking.openSettings() : requestPermission()}><Text style={s.buttonText}>카메라 권한 허용</Text></Pressable></ScrollView> : <>
         <View style={s.previewSpace} onLayout={e => setSize(e.nativeEvent.layout)}>
           {visible && width > 0 && <View style={{ width, height: frame.height, overflow: 'hidden' }}>
             <CameraView ref={camera} style={StyleSheet.absoluteFill} facing="back" mirror={false} mode="video" mute zoom={0} selectedLens={Platform.OS === 'ios' ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined} ratio="16:9" videoQuality="1080p" videoStabilizationMode="off" onCameraReady={() => setReady(true)} onMountError={e => { setReady(false); setError(e.message); }} onRecordingProgress={recordingProgress} />
@@ -232,17 +242,17 @@ export default function CameraRecorder({ visible, movementId, side = 'right', fa
               <Text style={s.text}>{direction === 'left' ? '오른쪽 얼굴' : '왼쪽 얼굴'}</Text>
             </Pressable>)}
           </View>}
-          <CaptureInstructions referenceMode={referenceMode} movementId={movementId} appearance="dark" compact />
-          <Text style={s.hint}>위·아래로 스크롤해 안내를 확인해요. 녹화 버튼은 아래에 고정되어 있어요.</Text>
+          <CaptureInstructions referenceMode={referenceMode} movementId={movementId} side={side} appearance="dark" compact />
           {speechUnavailable && <Text style={s.hint}>음성 안내를 사용할 수 없어요. 화면의 준비 시간과 동작 순서를 먼저 확인해 주세요.</Text>}
           <Pressable disabled={stage !== 'ready'} accessibilityRole="button" accessibilityState={{ disabled: stage !== 'ready' }} onPress={() => say('안내 음성이 들리면 촬영을 시작해 주세요.')}><Text style={[s.link, stage !== 'ready' && { opacity: 0.5 }]}>음성 안내 확인</Text></Pressable>
+          {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
         </ScrollView>
-        {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-        <View style={s.controls}><Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${!moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : stage === 'countdown' ? `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요` : (frontView ? '머리·양어깨·팔과 손끝의 전체 궤적을 확인해 주세요.' : '머리·아래 갈비뼈·팔과 손끝의 전체 궤적을 확인해 주세요.')}</Text>
+        <View style={s.controls}>{stage !== 'ready' && <Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${!moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요`}</Text>}
           <Pressable disabled={!ready && stage === 'ready'} style={[s.button, !ready && stage === 'ready' && { opacity: 0.4 }]} onPress={stage === 'recording' ? () => finish(false) : stage === 'countdown' ? () => finish(true) : begin}><Text style={s.buttonText}>{stage === 'recording' ? '촬영 종료' : stage === 'countdown' ? '준비 취소' : `${CAPTURE_PROTOCOL.setupSeconds}초 후 촬영 시작`}</Text></Pressable>
         </View>
       </>}
     </SafeAreaView>
+    </SafeAreaProvider>
   </Modal>;
 }
-const s = StyleSheet.create({ screen: { flex: 1, backgroundColor: theme.camera.background }, header: { flexDirection: 'row', justifyContent: 'space-between', gap: theme.space[8], padding: theme.space[14] }, title: { color: theme.camera.text, fontSize: theme.fontSize[17], fontWeight: theme.fontWeight[700], flex: 1 }, close: { color: theme.camera.accent, padding: theme.space[5] }, previewSpace: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 80 }, counter: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' }, counterText: { fontSize: theme.fontSize[64], color: theme.camera.text, fontWeight: theme.fontWeight[700] }, instructions: { maxHeight: 160, flexShrink: 1, marginHorizontal: theme.space[16], marginTop: theme.space[8] }, directionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[8], marginBottom: theme.space[4] }, directionButton: { borderWidth: 1, borderColor: theme.camera.outline, borderRadius: theme.radius[12], paddingHorizontal: theme.space[10], paddingVertical: theme.space[8] }, directionSelected: { borderColor: theme.camera.accent, backgroundColor: theme.camera.selection }, text: { color: theme.camera.text, fontSize: theme.fontSize[14], lineHeight: theme.lineHeight[21] }, hint: { color: theme.camera.muted, fontSize: theme.fontSize[12], lineHeight: theme.lineHeight[17] }, link: { color: theme.camera.accent, paddingVertical: theme.space[8] }, controls: { padding: theme.space[14], gap: theme.space[10], flexShrink: 0 }, button: { backgroundColor: theme.action.primary, borderRadius: theme.radius[16], padding: theme.space[16], alignItems: 'center', minHeight: 50 }, buttonText: { color: theme.camera.text, fontWeight: theme.fontWeight[700], fontSize: theme.fontSize[16] }, error: { color: theme.feedback.errorOnDark, marginHorizontal: theme.space[16] }, permission: { padding: theme.space[24], gap: theme.space[20] } });
+const s = StyleSheet.create({ screen: { flex: 1, backgroundColor: theme.camera.background }, header: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space[8], padding: theme.space[14] }, title: { color: theme.camera.text, fontSize: theme.fontSize[17], fontWeight: theme.fontWeight[700], flex: 1, minWidth: 0 }, closeButton: { flexShrink: 0, minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }, close: { color: theme.camera.accent, padding: theme.space[5] }, previewSpace: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 0 }, counter: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' }, counterText: { fontSize: theme.fontSize[64], color: theme.camera.text, fontWeight: theme.fontWeight[700] }, instructions: { maxHeight: '25%', flexShrink: 1, marginHorizontal: theme.space[16], marginTop: theme.space[8] }, directionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[8], marginBottom: theme.space[4] }, directionButton: { borderWidth: 1, borderColor: theme.camera.outline, borderRadius: theme.radius[12], paddingHorizontal: theme.space[10], paddingVertical: theme.space[8] }, directionSelected: { borderColor: theme.camera.accent, backgroundColor: theme.camera.selection }, text: { color: theme.camera.text, fontSize: theme.fontSize[14], lineHeight: theme.lineHeight[21] }, hint: { color: theme.camera.muted, fontSize: theme.fontSize[12], lineHeight: theme.lineHeight[17] }, link: { color: theme.camera.accent, paddingVertical: theme.space[8] }, controls: { padding: theme.space[14], gap: theme.space[10], flexShrink: 0 }, button: { backgroundColor: theme.action.primary, borderRadius: theme.radius[16], padding: theme.space[16], alignItems: 'center', minHeight: 50 }, buttonText: { color: theme.camera.text, fontWeight: theme.fontWeight[700], fontSize: theme.fontSize[16] }, error: { color: theme.feedback.errorOnDark, marginHorizontal: theme.space[16] }, permission: { padding: theme.space[24], gap: theme.space[20] } });

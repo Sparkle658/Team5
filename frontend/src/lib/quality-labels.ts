@@ -38,8 +38,20 @@ const reasons: Record<string, string> = {
   fewer_than_three_repetitions: '유효 반복이 3회 미만임',
   'tracking_gap_at_least_0.5_seconds': '반복 중 0.5초 이상 검출 누락',
   'movement_shorter_than_0.5_seconds': '반복 수행 시간이 0.5초 미만',
-  incomplete_repetition: '팔을 내리는 동작이 완료되지 않음',
+  incomplete_repetition: '시작 자세로 돌아오는 반복이 완료되지 않음',
+  raised_baseline_missing_or_not_still: '처음 3초의 팔을 올린 기준 자세가 부족하거나 움직임이 큼',
+  lowered_position_not_reached: '팔을 내린 위치까지 도달하지 않아 반복에서 제외함',
   repetition_range_not_reached: '반복 판정 범위에 도달하지 않음',
+  insufficient_observed_samples: '연속으로 확인된 팔 위치가 부족해 각도를 계산하지 못함',
+  partial_motion_retained: '완료하지 못한 동작도 관찰된 범위까지 기록함',
+  recording_ended_before_return: '시작 위치로 돌아오기 전에 영상이 끝나 부분 동작으로 기록함',
+  return_not_observed: '시작 위치로 돌아오기 전에 다시 올린 동작을 나누어 기록함',
+  tracking_gap: '팔 위치 검출이 끊겨 연결하지 않고 구간을 나누어 기록함',
+  insufficient_phase_samples: '이 구간에 연속으로 확인된 팔 위치가 부족함',
+  missing_phase_samples: '이 구간에 팔 위치 검출 누락이 있음',
+  timestamp_gap: '영상 시각 간격이 끊겨 구간 시간을 계산하지 못함',
+  angle_band_not_reached: '해당 각도 구간은 관찰되지 않음',
+  insufficient_phase_duration: '이 구간의 시간을 계산할 수 없음',
 };
 const parts: Record<string, string> = {
   ear: '귀', shoulder: '어깨', elbow: '팔꿈치', hip: '골반', wrist: '손목',
@@ -62,20 +74,30 @@ const blockerRules: [CaptureBlocker, (reason: string) => boolean][] = [
     reason => !reason.startsWith('marker_') && (reason.endsWith('_outside_frame') || reason.endsWith('_near_frame_edge'))],
   [{ id: 'occluded', title: '측정하는 팔이 잘 보이지 않았어요', action: '측정할 팔이 카메라 쪽으로 오게 정측면으로 서고, 몸이나 옷에 팔이 가려지지 않게 해 주세요.' },
     reason => reason.endsWith('_missing_or_occluded') || ['missing_at_peak', 'missing_near_peak', 'degenerate_joint_vector'].includes(reason)],
-  [{ id: 'baseline', title: '처음 정지 자세가 충분히 찍히지 않았어요', action: '녹화가 시작되면 "팔을 천천히 올려 주세요" 안내가 나올 때까지 팔을 내리고 움직이지 마세요.' },
-    reason => reason === 'baseline_missing_or_not_still'],
+  [{ id: 'baseline', title: '처음 정지 자세가 충분히 찍히지 않았어요', action: '녹화가 시작되면 안내받은 시작 자세에서 3초 동안 멈춰 주세요.' },
+    reason => ['baseline_missing_or_not_still', 'raised_baseline_missing_or_not_still'].includes(reason)],
   [{ id: 'repetitions', title: '팔 들기 동작이 충분히 잡히지 않았어요', action: '안내 음성에 맞춰 편안한 범위에서 팔을 충분히 올렸다가 끝까지 내려 주세요.' },
-    reason => ['no_valid_repetitions', 'fewer_than_three_repetitions', 'incomplete_repetition', 'repetition_range_not_reached', 'movement_shorter_than_0.5_seconds'].includes(reason)],
+    reason => ['no_valid_repetitions', 'fewer_than_three_repetitions', 'incomplete_repetition', 'repetition_range_not_reached', 'movement_shorter_than_0.5_seconds', 'lowered_position_not_reached'].includes(reason)],
   [{ id: 'markers', title: '흉곽 표식을 읽지 못했어요', action: 'ID 0·1 표식이 평평하게 붙어 있고, 팔이나 옷 주름에 가려지지 않는지 확인해 주세요.' },
     reason => reason.startsWith('marker_') || reason.startsWith('thorax_') || reason.startsWith('baseline_marker_reference_missing')],
 ];
 
 const genericBlocker: CaptureBlocker = { id: 'generic', title: '분석에 쓸 수 있는 구간이 부족했어요', action: '촬영 안내대로 다시 찍어 주세요.' };
 
+// In the comfortable-range protocol, an early stop or partial cycle is useful
+// evidence. Neither should instruct a person to repeat a painful movement.
+const retainedMotionReasons = new Set(['partial_motion_retained', 'recording_ended_before_return', 'return_not_observed']);
+const optionalComfortReasons = new Set(['baseline_missing_or_not_still', 'raised_baseline_missing_or_not_still',
+  'no_valid_repetitions', 'fewer_than_three_repetitions', 'incomplete_repetition', 'repetition_range_not_reached',
+  'movement_shorter_than_0.5_seconds', 'lowered_position_not_reached']);
+
 /** Distinct fixable causes behind the given reasons, highest priority first. */
-export function captureBlockers(reasons: string[], { markerFree = false }: { markerFree?: boolean } = {}): CaptureBlocker[] {
+export function captureBlockers(reasons: string[], { markerFree = false, captureProtocol }: { markerFree?: boolean; captureProtocol?: string | null } = {}): CaptureBlocker[] {
   // Without markers, thorax-relative metrics are skipped by design, not by a capture problem.
-  const relevant = reasons.filter(reason => !(markerFree && (reason === 'reference_mode_none' || reason.startsWith('thorax_') || reason.includes('marker'))));
+  const comfort = captureProtocol === 'upper-body-side-comfort-v1';
+  const relevant = reasons.filter(reason => !retainedMotionReasons.has(reason)
+    && !(comfort && optionalComfortReasons.has(reason))
+    && !(markerFree && (reason === 'reference_mode_none' || reason.startsWith('thorax_') || reason.includes('marker'))));
   const found = blockerRules.filter(([, matches]) => relevant.some(matches)).map(([blocker]) => blocker);
   return found.length || !relevant.length ? found : [genericBlocker];
 }

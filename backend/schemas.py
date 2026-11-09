@@ -74,6 +74,8 @@ MovementId = Literal["shoulder_flexion", "shoulder_abduction"]
 class CaptureSetup(Contract):
     # Missing in setups saved before abduction existed; those were all side-view flexion.
     movement_id: MovementId = "shoulder_flexion"
+    # Omitted for legacy captures and gallery videos: never infer it from app version.
+    capture_protocol: Literal["upper-body-side-raised-v1", "upper-body-side-comfort-v1"] | None = None
     side: Literal["left", "right"]
     facing_direction: Literal["left", "right"]
     reference_mode: Literal["none", "aruco_pair"] = "none"
@@ -91,6 +93,8 @@ class CaptureSetup(Contract):
         # Thorax markers sit on the side of the chest and are not visible from the front.
         if self.movement_id == "shoulder_abduction" and self.reference_mode != "none":
             raise ValueError("팔 옆으로 들기는 표식 없이 정면에서 촬영합니다.")
+        if self.movement_id != "shoulder_flexion" and self.capture_protocol is not None:
+            raise ValueError("해당 촬영 프로토콜은 팔 앞으로 들기에만 사용할 수 있습니다.")
         return self
 
 

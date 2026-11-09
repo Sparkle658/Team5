@@ -3,7 +3,8 @@ import * as Sharing from 'expo-sharing';
 import * as Crypto from 'expo-crypto';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, registerCancellation, reportUnauthorized, SessionChangedError } from './auth-session';
 import { isLocalMedia, memberScope, ownedApiUrl } from './auth-scope';
-import type { Analysis, AuthResult, LocalVideo, Member, Movements, Session, SessionInput, Setup, Video } from './types';
+import { assertDirectionalCaptureResult, CAPTURE_GUIDANCE_MODE } from './capture-check-contract';
+import type { Analysis, AuthResult, CaptureCheckResult, CaptureCheckStage, LocalVideo, Member, Movements, Session, SessionInput, Setup, Side, Video } from './types';
 
 // Every team client explicitly selects the same backend. Metro/tunnel addresses
 // must never silently select a different database.
@@ -19,6 +20,21 @@ function detail(body: unknown) {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(item => typeof item?.msg === 'string' ? item.msg : '입력값을 확인해 주세요.').join('\n');
   return '서버가 요청을 처리하지 못했어요.';
+}
+
+function captureCheckError(body: unknown): string {
+  const code = (body as { detail?: { code?: string } })?.detail?.code;
+  const messages: Record<string, string> = {
+    capture_check_busy: '서버가 다른 구도를 확인 중이에요. 잠시 후 다시 확인해요.',
+    inference_unavailable: '서버의 구도 검사 모델을 사용할 수 없어요. 잠시 후 다시 시도해 주세요.',
+    inference_timeout: '구도 검사 응답이 늦어 촬영을 시작하지 않았어요. 잠시 후 다시 시도해 주세요.',
+    image_upload_timeout: '사진 전송이 지연됐어요. 인터넷 연결을 확인해 주세요.',
+    image_too_large: '구도 검사 사진이 너무 커요. 촬영을 다시 시작해 주세요.',
+    image_dimensions_too_large: '구도 검사 사진 크기를 처리하지 못했어요. 촬영을 다시 시작해 주세요.',
+    invalid_jpeg: '구도 검사 사진을 읽지 못했어요. 촬영을 다시 시작해 주세요.',
+    jpeg_required: '구도 검사 사진 형식이 맞지 않아요. 앱을 업데이트해 주세요.',
+  };
+  return code && messages[code] ? messages[code] : detail(body);
 }
 
 /** Bearer credentials never accompany external media URLs. Local drafts stay local. */
@@ -80,6 +96,40 @@ export function query(filters: Record<string, string | number | undefined>) {
   return Object.entries(filters).filter(([key, value]) => key !== 'participant_id' && value !== undefined && value !== '').map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`).join('&');
 }
 export const listSessions = (filters: Record<string, string | number | undefined> = {}) => request<{ items: Session[]; total: number }>(`/sessions?${query(filters)}`);
+
+/** A transient JPEG, never a video upload or durable retry. Caller deletes it. */
+export async function captureCheck(uri: string, side: Side, stage: CaptureCheckStage, requestId: string, signal?: AbortSignal): Promise<CaptureCheckResult> {
+  const lease = getAuthLease();
+  if (!lease.token) throw new ApiError('로그인이 필요해요.', 401);
+  if (signal?.aborted) throw new Error('구도 검사를 중단했어요.');
+  const task = FS.createUploadTask(mediaUrl(`/capture-checks?${query({ side, stage, request_id: requestId, guidance_mode: CAPTURE_GUIDANCE_MODE })}`), uri, {
+    httpMethod: 'POST', uploadType: FS.FileSystemUploadType.BINARY_CONTENT,
+    headers: { Authorization: `Bearer ${lease.token}`, 'Content-Type': 'image/jpeg' },
+    sessionType: FS.FileSystemSessionType.FOREGROUND,
+  });
+  let cancelled = false;
+  const cancel = () => { cancelled = true; void task.cancelAsync().catch(() => {}); };
+  const unregister = registerCancellation(cancel);
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(cancel, 15000);
+  try {
+    const response = await task.uploadAsync();
+    assertAuthLease(lease);
+    if (cancelled || signal?.aborted || !response) throw new Error('구도 검사 연결이 중단됐어요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+    let body: unknown;
+    try { body = JSON.parse(response.body); } catch { throw new Error('구도 검사 응답을 읽지 못했어요. 다시 시도해 주세요.'); }
+    if (response.status < 200 || response.status >= 300) {
+      if (response.status === 401) reportUnauthorized(lease);
+      throw new ApiError(captureCheckError(body), response.status);
+    }
+    assertDirectionalCaptureResult(body, { requestId, side, stage });
+    return body;
+  } finally {
+    clearTimeout(timeout);
+    unregister();
+    signal?.removeEventListener('abort', cancel);
+  }
+}
 
 export async function uploadVideo(file: LocalVideo, onProgress: (percent: number) => void): Promise<Video> {
   const lease = getAuthLease();

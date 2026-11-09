@@ -7,6 +7,7 @@ import { preserveVideo } from './video-file';
 import { useAuth } from './auth';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
 import { memberWriteQueue } from './member-storage';
+import { setupForReanalysis } from './capture-source';
 import type { Analysis, Draft, LocalVideo, Setup, Side, Video } from './types';
 
 type Asset = { uri: string; name: string; size?: number; mimeType?: string };
@@ -30,7 +31,7 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
   const locked = useRef(false);
   const clearing = useRef(false);
   const restoreRef = useRef(restoredDraft);
-  restoreRef.current = restoredDraft;
+  useEffect(() => { restoreRef.current = restoredDraft; }, [restoredDraft]);
   const restorationReady = restoredDraft !== null;
   const active = () => mounted.current && isAuthLeaseCurrent(lease);
   const assertActive = () => { assertAuthLease(lease); if (!mounted.current) throw new SessionChangedError(); };
@@ -169,7 +170,7 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     const item = current.current;
     if (!item) return;
     // Keep the original upload and all previous analysis records on the server.
-    await persist({ ...item, setup, analysis: null, requestId: Crypto.randomUUID() });
+    await persist({ ...item, setup: setupForReanalysis(setup, item.setup), analysis: null, requestId: Crypto.randomUUID() });
     await run();
   });
 
