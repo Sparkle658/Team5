@@ -9,11 +9,14 @@ import * as FS from 'expo-file-system/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Square, X } from 'lucide-react-native';
 import { CaptureInstructions } from './CaptureInstructions';
+import { LevelIndicator } from './LevelIndicator';
 import type { RecordingTimes } from './CameraRecorder';
+import type { DeviceCapture } from '../lib/device-level';
 import { ApiError, captureCheck } from '../lib/api';
 import { CAPTURE_PROTOCOL } from '../lib/capture-protocol';
 import { assertLive, confirmFraming, FRAMING_POLICY, guarded, guardedResource, guideFlexionRepetitions, portraitCrop, type FramingStage } from '../lib/guided-capture';
 import { containFrame } from '../lib/recording-helpers';
+import { useDeviceLevel } from '../lib/useDeviceLevel';
 import { theme } from '../theme';
 
 type Props = {
@@ -53,6 +56,8 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
   const attempt = useRef<Attempt | null>(null);
   const mounted = useRef(true);
   const handlers = useRef({ onClose, onRecorded });
+  // Shown from framing onward so the phone can be leveled before recording starts.
+  const level = useDeviceLevel(!!session);
   useEffect(() => { handlers.current = { onClose, onRecorded }; }, [onClose, onRecorded]);
 
   useEffect(() => {
@@ -223,6 +228,7 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
       run.recording = true;
       setRecording(true);
       const startedAt = new Date().toISOString();
+      level.startSampling();
       const recordingResult = camera.current.recordAsync({
         maxDuration: CAPTURE_PROTOCOL.maxRecordingSeconds, progressUpdateInterval: 0.25,
         ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
@@ -252,6 +258,7 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
       let endedAt = startedAt;
       let wasInterrupted = true;
       let movementSpeechStopped = false;
+      let device: DeviceCapture | undefined;
       try {
         result = await recordingResult;
         endedAt = new Date().toISOString();
@@ -262,6 +269,7 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
       catch (e) { run.controller.abort(e); throw e; }
       finally {
         run.recording = false;
+        device = level.stopSampling();
         run.controller.abort(new Error('촬영이 끝났어요.'));
         // Finish stopping movement speech before announcing that recording ended.
         movementSpeechStopped = await guarded(Promise.resolve().then(() => Speech.stop()), new AbortController().signal,
@@ -276,7 +284,8 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
           await speak('촬영이 끝났어요.', run.completionController.signal).catch(() => {});
         }
         if (run.discarded || !mounted.current) await FS.deleteAsync(result.uri, { idempotent: true });
-        else handlers.current.onRecorded(result.uri, wasInterrupted, { startedAt, endedAt });
+        // Recording starts only after confirmFraming passed, so side placement was checked by the server.
+        else handlers.current.onRecorded(result.uri, wasInterrupted, { startedAt, endedAt, device, side_view_confirmed: true });
       } else if (!run.quiet) throw new Error('녹화 파일을 만들지 못했어요. 저장 공간을 확인한 뒤 다시 시도해 주세요.');
     } catch (e) {
       if (mounted.current && !run.discarded && !run.quiet) {
@@ -351,6 +360,7 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
                 if (duration >= CAPTURE_PROTOCOL.baselineSeconds) { run.baseline?.(); run.baseline = undefined; }
               }}
             />
+            <LevelIndicator tilt={level.tilt} unavailable={level.unavailable} />
           </View>}
           <Pressable accessibilityRole="button" accessibilityLabel="촬영 취소하고 나가기" style={[s.iconButton, s.exit]} onPress={() => stop(true, true)}><X size={26} color={theme.camera.text} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={recording ? '촬영 중단하고 영상 보관' : '촬영 준비 중단'} style={[s.iconButton, s.stop]} onPress={() => stop(false, false)}><Square size={25} fill={theme.camera.text} color={theme.camera.text} /></Pressable>

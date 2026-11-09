@@ -9,6 +9,15 @@ export function withoutCaptureProtocol(setup: Setup): Setup {
   return rest;
 }
 
+// Measured while the file was recorded (sensor and camera checklist), so a reanalysis keeps them.
+const RECORDING_FIELDS = ['tripod_used', 'level_confirmed', 'side_view_confirmed', 'device_roll_deg', 'device_roll_range_deg'] as const;
+
+/** A picked file has no sensor data or in-app checklist. */
+export function setupForLibrary(setup: Setup): Setup {
+  const { device_roll_deg: _roll, device_roll_range_deg: _range, ...rest } = withoutCaptureProtocol(setup);
+  return { ...rest, tripod_used: false, level_confirmed: false, side_view_confirmed: false };
+}
+
 export function setupForCamera(setup: Setup): Setup {
   const legacy = withoutCaptureProtocol(setup);
   return (setup.movement_id ?? 'shoulder_flexion') === 'shoulder_flexion'
@@ -16,7 +25,11 @@ export function setupForCamera(setup: Setup): Setup {
 }
 
 export function setupForReanalysis(settings: Setup, original: Setup): Setup {
-  const clean = withoutCaptureProtocol(settings);
+  const clean: Setup = { ...withoutCaptureProtocol(settings) };
+  for (const field of RECORDING_FIELDS) {
+    if (original[field] === undefined) delete clean[field as 'device_roll_deg'];
+    else Object.assign(clean, { [field]: original[field] });
+  }
   return original.capture_protocol ? { ...clean, capture_protocol: original.capture_protocol } : clean;
 }
 

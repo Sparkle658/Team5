@@ -1,7 +1,7 @@
 export type Side = 'left' | 'right';
 export type ReferenceMode = 'none' | 'aruco_pair';
 export type MovementId = 'shoulder_flexion' | 'shoulder_abduction';
-export type Setup = { capture_protocol?: 'upper-body-side-raised-v1' | 'upper-body-side-comfort-v1' | null; movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; lighting: string; clothing: string; notes: string };
+export type Setup = { capture_protocol?: 'upper-body-side-raised-v1' | 'upper-body-side-comfort-v1' | null; movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; device_roll_deg?: number | null; device_roll_range_deg?: number | null; lighting: string; clothing: string; notes: string };
 export type BeforePainSource = 'before_recording' | 'recalled';
 export type AfterPainSource = 'after_recording' | 'recalled';
 export type PainPhase = 'raising' | 'top' | 'lowering' | 'after_movement' | 'none';

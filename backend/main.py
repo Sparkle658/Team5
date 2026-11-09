@@ -36,7 +36,7 @@ def fingerprint(value) -> str:
 def request_value(payload) -> dict:
     """Preserve older retry hashes when a client omitted subsequently added fields."""
     value = payload.model_dump(mode="json", exclude={"request_id"})
-    for field in ("reference_mode", "movement_id"):
+    for field in ("reference_mode", "movement_id", "device_roll_deg", "device_roll_range_deg"):
         if field not in payload.setup.model_fields_set:
             value["setup"].pop(field, None)
     if value["setup"].get("capture_protocol") is None:
