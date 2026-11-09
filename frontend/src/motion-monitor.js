@@ -53,6 +53,7 @@ import { AccountScreen } from './components/AccountScreens'
 import { useRecordSubmission } from './lib/useRecordSubmission'
 import { retrySessionAnalysis } from './lib/retry-session-analysis'
 import { SubmissionOutboxProvider, PendingSubmissionNotice, useSubmissionOutbox } from './lib/submission-outbox'
+import { CompletionNotificationsProvider, CompletionNotificationBanner } from './lib/notifications'
 import { useSessionData, useMovementCatalog } from './lib/useSessionData'
 import { errorMessage, getSession, mediaUrl, query, shareDownload } from './lib/api'
 import { analysisLabel, comparableRecords, durationLabel, measurement, metricValue, movementLabel, previousComparable, recordDate, weekCount } from './lib/session-data'
@@ -943,11 +944,12 @@ function MonitorScreen() {
       : tab === 'record'
         ? <RecordFlow catalogState={catalogState} onSaved={record => { opened.current += 1; setTab('records'); setDetail(record); setDetailError(''); source.refresh() }} onBack={() => { setTab('dashboard'); source.refresh() }} />
         : <Records source={source} catalog={catalogState.catalog} onOpen={openRecord} />
-  return <AccountMenuContext.Provider value={() => setAccountOpen(true)}><SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
+  return <CompletionNotificationsProvider onOpenRecord={record => { setAccountOpen(false); setTab('records'); openRecord(record); source.refresh() }}><AccountMenuContext.Provider value={() => setAccountOpen(true)}><SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
+    <CompletionNotificationBanner />
     <ScrollView key={detail ? detail.id : tab} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>{tab !== 'record' && <PendingSubmissionNotice />}{content}</ScrollView>
     {!detail && tab !== 'record' && <BottomNav tab={tab} setTab={setTab} />}
     {accountOpen && <AccountScreen onBack={() => setAccountOpen(false)} />}
-  </SafeAreaView></AccountMenuContext.Provider>
+  </SafeAreaView></AccountMenuContext.Provider></CompletionNotificationsProvider>
 }
 
 const s = StyleSheet.create({

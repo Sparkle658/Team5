@@ -357,3 +357,25 @@ class SessionResponse(Contract):
 class SessionListResponse(Contract):
     items: list[SessionResponse]
     total: int = Field(ge=0)
+
+
+class NotificationDevice(Contract):
+    installation_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    expo_push_token: str = Field(min_length=20, max_length=256, pattern=r"^(ExpoPushToken|ExponentPushToken)\[[A-Za-z0-9_-]+\]$")
+    platform: Literal["ios", "android"]
+
+
+class NotificationResponse(Contract):
+    id: Identifier
+    session_id: Identifier
+    analysis_id: Identifier
+    status: Literal["completed", "failed"]
+    title: str
+    body: str
+    created_at: str
+    read_at: str | None
+
+
+class NotificationListResponse(Contract):
+    items: list[NotificationResponse]
+    unread_count: int = Field(ge=0)
