@@ -2,16 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
-import { API_URL, errorMessage, getAnalysis, startAnalysis, uploadVideo } from './api';
+import { API_URL, errorMessage, getAnalysis } from './api';
+import { transferCapture } from './capture-transfer';
 import { preserveVideo } from './video-file';
 import { useAuth } from './auth';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
 import { memberWriteQueue } from './member-storage';
-import { setupForReanalysis } from './capture-source';
-import type { Analysis, Draft, LocalVideo, Setup, Side, Video } from './types';
+import { setupForReanalysis, withoutCaptureProtocol } from './capture-source';
+import type { Analysis, Draft, LocalVideo, PreRecordingPain, Setup, Side, Video } from './types';
 
 type Asset = { uri: string; name: string; size?: number; mimeType?: string };
-export type Capture = { file: LocalVideo; setup: Setup; video: Video | null; analysis: Analysis | null; requestId: string };
+export type CaptureObservation = {
+  source: 'camera' | 'library';
+  preRecording?: PreRecordingPain;
+  startedAt?: string;
+  endedAt?: string;
+  interrupted?: boolean;
+};
+export type Capture = { file: LocalVideo; setup: Setup; video: Video | null; analysis: Analysis | null; requestId: string; observation?: CaptureObservation };
 
 /** Data connection for the original RecordFlow; it does not replace navigation or screens. */
 export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null) {
@@ -76,30 +84,19 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     assertActive();
     let item = current.current;
     if (!item) return;
-    // Retry must also durably retain the upload ID before any network request.
-    await persist(item);
-    assertActive();
-    if (!item.video) {
-      if (active()) { setPhase('uploading'); setProgress(0); }
-      const video = await uploadVideo(item.file, percent => {
-        if (active()) { setProgress(percent); setPhase(percent >= 100 ? 'validating' : 'uploading'); }
-      });
-      assertActive();
-      item = { ...item, video };
-      await persist(item);
-    }
-    assertActive();
-    setPhase('requesting');
     if (item.analysis?.status === 'failed') {
       item = { ...item, analysis: null, requestId: Crypto.randomUUID() };
     }
-    // Retain exactly this request ID if the HTTP response is lost.
     await persist(item);
-    assertActive();
-    if (!item.analysis) {
-      const analysis = await startAnalysis(item.video!.id, item.setup, item.requestId);
-      await persist({ ...item, analysis });
-    }
+    const requestId = item.requestId;
+    await transferCapture(item, {
+      checkpoint: async next => {
+        if (active() && current.current?.requestId === requestId && !clearing.current) await persist(next);
+      },
+      progress: (nextPhase, percent) => {
+        if (active() && current.current?.requestId === requestId) { setPhase(nextPhase); setProgress(percent); }
+      },
+    });
   };
 
   const perform = async (action: () => Promise<void>) => {
@@ -117,15 +114,31 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     }
   };
 
-  const select = (asset: Asset, side: Side, facing: Side, analyze = true, setup?: Setup) => perform(async () => {
+  const select = (
+    asset: Asset,
+    side: Side,
+    facing: Side,
+    analyze = true,
+    setup?: Setup,
+    observation?: CaptureObservation,
+    onPrepared?: (prepared: Capture) => Promise<void> | void,
+  ) => perform(async () => {
     setPhase('preparing');
     const file = await preserveVideo(asset);
     assertActive();
-    await persist({ file, video: null, analysis: null, requestId: Crypto.randomUUID(), setup: setup ?? {
+    if (observation?.startedAt) file.capturedAt = observation.startedAt;
+    const prepared: Capture = { file, video: null, analysis: null, requestId: Crypto.randomUUID(), setup: setup ?? {
       side, facing_direction: facing, reference_mode: 'none', lens_height_cm: null, distance_cm: null,
       tripod_used: false, side_view_confirmed: false, level_confirmed: false,
       lighting: '', clothing: '', notes: '',
-    } });
+    }, ...(observation ? { observation } : {}) };
+    if (observation?.source === 'library') prepared.setup = withoutCaptureProtocol(prepared.setup);
+    // Keep the pre-recording observation with its file before recording symptoms
+    // or starting network work. A failed callback leaves this capture retryable.
+    await persist(prepared);
+    assertActive();
+    await onPrepared?.(prepared);
+    assertActive();
     if (analyze) await run();
   });
 
@@ -154,9 +167,9 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capture?.analysis?.id, capture?.analysis?.status, paused, key]);
 
-  const clear = async () => {
+  const detach = async () => {
     assertActive();
-    if (locked.current || clearing.current) throw new Error('영상 처리가 끝난 뒤 다시 시도해 주세요.');
+    if (clearing.current) throw new Error('기록을 정리하고 있어요. 잠시 후 다시 시도해 주세요.');
     clearing.current = true;
     try {
       await enqueueWrite(() => AsyncStorage.removeItem(key));
@@ -164,6 +177,10 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
       current.current = null;
       if (active()) { setCapture(null); setError(''); }
     } finally { clearing.current = false; }
+  };
+  const clear = async () => {
+    if (locked.current) throw new Error('영상 처리가 끝난 뒤 다시 시도해 주세요.');
+    await detach();
   };
 
   const reanalyze = (setup: Setup) => perform(async () => {
@@ -174,5 +191,5 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     await run();
   });
 
-  return { capture, ready, busy, phase, progress, error, select, clear, reanalyze, retry: () => perform(run) };
+  return { capture, ready, busy, phase, progress, error, select, clear, detach, reanalyze, retry: () => perform(run) };
 }

@@ -206,7 +206,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const scope = memberScope(API_URL, lease.userId);
     const cleanup = await Promise.allSettled([
       removeStoredToken(lease.token),
-      ...['team5-member-record-draft-v1.', 'team5-member-capture-analysis-v1.'].map(prefix => {
+      ...['team5-member-record-draft-v1.', 'team5-member-capture-analysis-v1.', 'team5-member-submission-outbox-v1.', 'team5-member-analysis-retries-v1.', 'team5.notifications-enabled.v1.'].map(prefix => {
         const key = `${prefix}${scope}`;
         return memberWriteQueue(key)(() => AsyncStorage.removeItem(key));
       }),

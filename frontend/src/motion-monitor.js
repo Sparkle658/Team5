@@ -19,6 +19,7 @@ import {
   ArrowRight,
   BarChart3,
   Check,
+  ChevronDown,
   ChevronRight,
   CircleHelp,
   FileDown,
@@ -35,21 +36,28 @@ import {
 import CameraRecorder from './camera-recorder'
 import { baselineLabel, setupForCamera, setupForReanalysis, withoutCaptureProtocol } from './lib/capture-source'
 import { CaptureInstructions } from './components/CaptureInstructions'
+import { RecordDateInput } from './components/RecordDateInput'
 import { FramingGuide } from './components/FramingGuide'
 import { MovementTiming } from './components/MovementTiming'
 import { isUpperBodyMetric, armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
 import * as DocumentPicker from 'expo-document-picker'
 import { CapturePreview } from './components/CapturePreview'
+import { PainOnsetReview } from './components/PainOnsetReview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
 import { captureBlockers, qualityReason } from './lib/quality-labels'
 import { facingForSide, isFrontView } from './lib/capture-protocol'
 import { useDraft } from './lib/draft'
+import { bindRecordingSymptoms, completionOptions, painDurationOptions, painPhaseOptions, painSourceLabel, preRecordingPainPresence, setPreRecordingPainPresence, setPreRecordingPainScore, setAfterPain, setNeckPainPresence, setShoulderPainPresence, shoulderPainPresence, setPainOnset, setPainOnsetResponse, stopReasonOptions } from './lib/symptom-recording'
 import { useAuth } from './lib/auth'
 import { AccountScreen } from './components/AccountScreens'
 import { useRecordSubmission } from './lib/useRecordSubmission'
+import { retrySessionAnalysis } from './lib/retry-session-analysis'
+import { SubmissionOutboxProvider, PendingSubmissionNotice, useSubmissionOutbox } from './lib/submission-outbox'
+import { CompletionNotificationsProvider, CompletionNotificationBanner } from './lib/notifications'
 import { useSessionData, useMovementCatalog } from './lib/useSessionData'
 import { errorMessage, getSession, mediaUrl, query, shareDownload } from './lib/api'
-import { analysisLabel, comparableRecords, durationLabel, measurement, metricValue, movementLabel, previousComparable, recordDate, recordTime, weekCount } from './lib/session-data'
+import { analysisLabel, comparableRecords, durationLabel, measurement, metricValue, movementLabel, previousComparable, recordDate, weekCount } from './lib/session-data'
+import { isRecordDate, recordDateTimestamp, toRecordDate } from './lib/record-date'
 import BodyChart from './body-chart'
 import { theme, painTone } from './theme'
 import { GROUP_LABELS, regionLabel, selectedGroups } from './body-chart-data'
@@ -67,20 +75,20 @@ function MetricPill({ label, value, tone = 'brand' }) {
   )
 }
 
-function Header({ title, subtitle, onHelp, onBack, right }) {
+function Header({ title, subtitle, onHelp, onBack, right, titleOnly = false }) {
   const { user } = useAuth()
   const openAccount = useContext(AccountMenuContext)
   return (
-    <View style={s.header}>
+    <View style={[s.header, titleOnly && { alignItems: 'center' }]}>
       {onBack && (
         <Pressable accessibilityLabel="뒤로 가기" onPress={onBack} style={[s.iconButton, { marginRight: theme.space[12] }]}>
           <ArrowLeft size={18} color={theme.text.primary} />
         </Pressable>
       )}
       <View style={s.flex1}>
-        <Pressable accessibilityRole="button" accessibilityLabel="내 계정 열기" onPress={openAccount} hitSlop={8}><Text style={s.brand}>{user?.nickname}</Text></Pressable>
-        <Text style={s.title}>{title}</Text>
-        <Text style={s.subtitle}>{subtitle}</Text>
+        {!titleOnly && <Pressable accessibilityRole="button" accessibilityLabel="내 계정 열기" onPress={openAccount} hitSlop={8}><Text style={s.brand}>{user?.nickname}</Text></Pressable>}
+        <Text style={[s.title, titleOnly && { marginTop: theme.space[0] }]}>{title}</Text>
+        {!titleOnly && !!subtitle && <Text style={s.subtitle}>{subtitle}</Text>}
       </View>
       {onHelp && (
         <Pressable accessibilityLabel="도움말 열기" onPress={onHelp} style={[s.iconButton, s.shadowSm]}>
@@ -94,7 +102,7 @@ function Header({ title, subtitle, onHelp, onBack, right }) {
 
 function Chip({ label, active, onPress, activeStyle, icon, disabled = false }) {
   return (
-    <Pressable disabled={disabled} onPress={onPress} style={[s.chip, active && activeStyle.box, disabled && { opacity: 0.4 }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!active, disabled }} disabled={disabled} onPress={onPress} style={[s.chip, active && activeStyle.box, disabled && { opacity: 0.4 }]}>
       {icon}
       <Text style={[s.chipText, active && activeStyle.text]}>{label}</Text>
     </Pressable>
@@ -108,12 +116,12 @@ const chartMetrics = {
     description: '팔 최대 거상 시점의 몸통 전체 기울기예요. 흉추 후만각이 아니에요.' },
   head: { key: 'head_trunk_angle_deg', label: '머리–몸통', unit: '°', color: theme.data.trend.trunk,
     description: '팔 최대 거상 시점의 머리–몸통 상대 기울기예요. 귀가 보이지 않으면 측정 불가예요.' },
-  pain: { key: 'pain', label: '통증', unit: '점', color: theme.data.trend.pain,
-    description: '사용자가 입력한 동작 중 어깨 통증이에요. 미입력과 0점은 달라요.' },
+  pain: { key: 'pain', label: '동작 후 통증', unit: '점', color: theme.data.trend.pain,
+    description: '사용자가 입력한 동작 후 어깨 통증이에요.' },
 }
 const metricNames = {
   arm_trunk_angle_deg: '팔–몸통 각도', trunk_tilt_deg: '몸통 전체 기울기', head_trunk_angle_deg: '머리–몸통 상대 기울기',
-  arm_elevation_deg: '팔 거상각 · 화면 수직 기준', elbow_angle_deg: '팔꿈치 각도', shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
+  arm_elevation_deg: '팔 거상각', elbow_angle_deg: '팔꿈치 각도', shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
 }
 
 // Metrics listed in a saved record: what was measured, plus the expected ones for its reference mode.
@@ -161,13 +169,14 @@ function TrendChart({ records, showNote }) {
   const availableMetrics = chartMetricsFor(records[0])
   const m = availableMetrics[metricKey]
   const selected = points.find(item => item.id === selectedId) ?? points[points.length - 1]
+  const sameDayRecords = selected ? points.filter(item => toRecordDate(item.captured_at) === toRecordDate(selected.captured_at)) : []
   const values = points.map(item => metricValue(item, m.key)).filter(value => value !== null)
   const minimum = metricKey === 'pain' ? 0 : values.length ? Math.floor(Math.min(...values) / 10) * 10 - 5 : 0
   const maximum = metricKey === 'pain' ? 10 : values.length ? Math.ceil(Math.max(...values) / 10) * 10 + 5 : 10
   const ticks = Array.from({ length: 5 }, (_, i) => minimum + (maximum - minimum) * i / 4)
-  const firstTime = points.length ? new Date(points[0].captured_at).getTime() : 0
-  const lastTime = points.length ? new Date(points[points.length - 1].captured_at).getTime() : 0
-  const x = item => firstTime === lastTime ? width / 2 : CHART_PAD + (new Date(item.captured_at).getTime() - firstTime) / (lastTime - firstTime) * Math.max(0, width - CHART_PAD * 2)
+  const firstTime = points.length ? recordDateTimestamp(points[0].captured_at) : 0
+  const lastTime = points.length ? recordDateTimestamp(points[points.length - 1].captured_at) : 0
+  const x = item => firstTime === lastTime ? width / 2 : CHART_PAD + (recordDateTimestamp(item.captured_at) - firstTime) / (lastTime - firstTime) * Math.max(0, width - CHART_PAD * 2)
   const y = value => CHART_PAD + (1 - (value - minimum) / (maximum - minimum)) * (CHART_HEIGHT - CHART_PAD * 2)
   const segments = [[]]
   points.forEach(item => {
@@ -180,9 +189,12 @@ function TrendChart({ records, showNote }) {
       <Text style={[s.segmentText, key === metricKey && s.segmentTextActive]}>{item.label}</Text>
     </Pressable>)}</View>
     {!points.length ? <Text style={[s.cardSub, { marginTop: theme.space[16] }]}>저장된 기록이 생기면 추이를 표시해요.</Text> : <>
-      <View style={s.readout}><Text style={s.readoutDate}>{recordDate(selected.captured_at, true)} {recordTime(selected.captured_at)}</Text>
+      <View style={s.readout}><Text style={s.readoutDate}>{recordDate(selected.captured_at)}</Text>
         <Text style={[s.readoutValue, { color: metricValue(selected, m.key) === null ? theme.text.secondary : m.color }]}>{measurement(metricValue(selected, m.key), m.unit, metricKey === 'pain' ? '미입력' : '측정 불가')}</Text>
       </View>
+      {sameDayRecords.length > 1 && <View style={[s.wrap, { marginTop: theme.space[8] }]}>
+        {sameDayRecords.map((item, index) => <Chip key={item.id} label={`같은 날 기록 ${index + 1}`} active={item.id === selected.id} onPress={() => setSelectedId(item.id)} activeStyle={selectedSoft} />)}
+      </View>}
       {!values.length ? <Text style={s.cardSub}>이 기간에 표시할 {m.label} 값이 없어요.</Text> : <View style={s.chartArea}>
         <View style={s.yAxis}>{ticks.map(tick => <Text key={tick} style={[s.yTick, { top: y(tick) - 7 }]}>{Number(tick.toFixed(1))}{m.unit}</Text>)}</View>
         <View style={s.flex1} onLayout={e => setWidth(e.nativeEvent.layout.width)}>{width > 0 && <>
@@ -192,12 +204,12 @@ function TrendChart({ records, showNote }) {
             {segments.filter(segment => segment.length > 1).map((segment, index) => <Polyline key={index} points={segment.join(' ')} fill="none" stroke={m.color} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />)}
             {points.map(item => { const value = metricValue(item, m.key); return value === null ? null : <Circle key={item.id} cx={x(item)} cy={y(value)} r={item.id === selected.id ? 5 : 3} fill={item.id === selected.id ? m.color : theme.surface.card} stroke={m.color} strokeWidth={2} /> })}
           </Svg>
-          {points.map(item => <Pressable key={item.id} accessibilityLabel={`${recordDate(item.captured_at)} ${recordTime(item.captured_at)} ${m.label} ${measurement(metricValue(item, m.key), m.unit)}`} onPress={() => setSelectedId(item.id)} style={[s.chartHit, { left: Math.max(0, x(item) - 12), width: 24 }]} />)}
+          {points.map(item => <Pressable key={item.id} accessibilityLabel={`${recordDate(item.captured_at)} ${m.label} ${measurement(metricValue(item, m.key), m.unit)}`} onPress={() => setSelectedId(item.id)} style={[s.chartHit, { left: Math.max(0, x(item) - 12), width: 24 }]} />)}
         </>}</View>
       </View>}
       <View style={[s.rowBetween, { marginTop: theme.space[4] }]}><Text style={s.tinyMuted}>{recordDate(points[0].captured_at, true)}</Text><Text style={s.tinyMuted}>{recordDate(points[points.length - 1].captured_at, true)}</Text></View>
     </>}
-    {showNote && <Text style={s.chartNote}>{m.description} 가로축은 실제 기록 시각이며, 조건·버전이 다른 기록은 연결하지 않아요.</Text>}
+    {showNote && <Text style={s.chartNote}>{m.description} 가로축은 기록 날짜이며, 조건·버전이 다른 기록은 연결하지 않아요.</Text>}
   </View>
 }
 
@@ -242,7 +254,7 @@ function Dashboard({ source, catalog, onRecord }) {
     <View style={s.main}>
       <DataNotice source={source} />
       <View style={s.row8}>
-        <MetricPill label="최근 동작 중 통증" value={pain === null ? '미입력' : `${pain} / 10`} tone="pain" />
+        <MetricPill label="최근 동작 후 어깨 통증" value={pain === null ? '미입력' : `${pain} / 10`} tone="pain" />
         <MetricPill label={armMetricKey(latest) === 'arm_elevation_deg' ? '최근 팔 각도 · 수직 기준' : '최근 팔–몸통 각도'} value={measurement(metricValue(latest, armMetricKey(latest)))} />
         <MetricPill label="기록 횟수" value={source.loaded ? `이번 주 ${weekCount(records)}회` : '—'} tone="neutral" />
       </View>
@@ -269,7 +281,7 @@ function Dashboard({ source, catalog, onRecord }) {
 function CaptureGuidePreview({ facing, referenceMode, front, side }) {
   return <View style={s.camera}>
     <View style={s.cameraGlow} /><View style={{ height: '100%', aspectRatio: 9 / 16, alignSelf: 'center' }}><FramingGuide facing={facing} referenceMode={referenceMode} view={front ? 'front' : 'side'} side={side} /></View>
-    <View style={s.cameraCaption}><Text style={s.cameraCaptionText}>촬영 위치 안내 · 관절 인식 결과가 아니에요</Text></View>
+    <View style={s.cameraCaption}><Text style={s.cameraCaptionText}>{side === 'left' ? '왼팔' : '오른팔'} · {front ? '정면' : '측면'} 구도</Text></View>
   </View>
 }
 
@@ -279,19 +291,19 @@ const helpContent = {
     title: '촬영 준비하기',
   },
   2: {
-    title: '촬영 결과 보는 법',
+    title: '촬영 후 기록하기',
     steps: [
-      ['01', '분석 상태 확인하기', '업로드 후 맥의 분석 작업자가 처리해요. 대기 중이면 작업자가 실행 중인지 확인해 주세요.'],
-      ['02', '촬영 영상 확인하기', '실제 촬영 영상을 재생해 잘린 부위가 있는지 확인해 주세요. 미리보기에는 추정 관절을 표시하지 않아요.'],
-      ['03', '측정 결과 읽기', '표식 없이 측정한 팔 각도는 화면 수직 기준이에요. 흉곽 상대각은 표식 두 개가 보일 때만 계산해요. 유효 분석 구간은 계산 가능한 시간 비율이며 정확도나 통증 위험 확률이 아니에요.'],
+      ['01', '통증 시작 시점 선택하기', '영상을 보며 처음 아팠던 순간에 멈추고 저장해 주세요.'],
+      ['02', '선택 확인하기', '수정하기로 다시 고르거나 선택 완료를 눌러 주세요.'],
+      ['03', '동작 후 상태 기록하기', '다음을 눌러 부위별 통증과 목 통증, 팔 저림을 입력해 주세요.'],
     ],
   },
   3: {
-    title: '몸 상태 기록하기',
+    title: '측정 후 상태',
     steps: [
-      ['01', '아픈 부위 고르기', '그림에서 아픈 곳을 모두 눌러 주세요. 아픈 곳이 없으면 비워 두고 저장하면 돼요.'],
-      ['02', '통증 강도 입력하기', '부위별로 0(통증 없음)부터 10(극심한 통증)까지 오늘 느낀 정도를 골라 주세요.'],
-      ['03', '상황과 관리 남기기', '아팠던 상황과 최근 한 운동·치료를 해당하는 만큼 골라 주세요. 메모는 선택이에요.'],
+      ['01', '동작 후 통증 입력하기', '촬영 전에 고른 부위의 현재 통증을 입력해 주세요.'],
+      ['02', '다른 부위 확인하기', '목 통증과 팔 저림을 선택하고, 기타 통증 부위는 직접 적어 주세요.'],
+      ['03', '기록 저장하기', '기록 저장을 누르면 분석 결과가 준비되는 동안 다른 화면을 이용할 수 있어요.'],
     ],
   },
 }
@@ -338,63 +350,108 @@ function Stepper({ step }) {
     <View style={s.stepper}>
       {[1, 2, 3].map((item) => (
         <View key={item} style={s.stepperItem}>
+          <View style={[s.stepperBar, { opacity: item === 1 ? 0 : 1, backgroundColor: item <= step ? theme.action.primary : theme.surface.muted }]} />
           <View style={[s.stepperCircle, { backgroundColor: item <= step ? theme.action.primary : theme.surface.muted }]}>
             {item < step
               ? <Check size={14} color={theme.text.onDark} />
               : <Text style={[s.stepperText, { color: item <= step ? theme.surface.card : theme.text.secondary }]}>{item}</Text>}
           </View>
-          <View style={[s.stepperBar, { backgroundColor: item < step ? theme.action.primary : theme.surface.muted }]} />
+          <View style={[s.stepperBar, { opacity: item === 3 ? 0 : 1, backgroundColor: item < step ? theme.action.primary : theme.surface.muted }]} />
         </View>
       ))}
     </View>
   )
 }
 
-const situationOptions = ['팔을 들 때', '오래 앉은 뒤', '자고 일어나서', '운동 중', '컴퓨터 작업 중']
-const treatmentOptions = ['스트레칭', '근력 운동', '물리치료', '진통제 복용', '휴식']
-
 const selectedSolid = { box: { borderColor: theme.action.primary, backgroundColor: theme.action.primary }, text: { color: theme.text.onDark } }
 const selectedSoft = { box: { borderColor: theme.action.primary, backgroundColor: theme.action.soft }, text: { color: theme.action.onSoft } }
 
-function PainInput({ label, value, onChange, disabled = false }) {
-  return <View style={{ marginTop: theme.space[12] }}>
-    <View style={s.rowBetween}><Text style={s.metricLabel}>{label}</Text><Text style={[s.painValue, value == null && { color: theme.text.secondary }]}>{value == null ? '미입력' : value}<Text style={s.painUnit}>{value == null ? '' : ' / 10'}</Text></Text></View>
-    <View style={[s.wrap, { marginTop: theme.space[8] }]}>
-      <Chip label="입력하기" active={value != null} onPress={() => onChange(value ?? 0)} disabled={disabled} activeStyle={selectedSoft} />
-      <Chip label="미입력" active={value == null} onPress={() => onChange(null)} disabled={disabled} activeStyle={selectedSoft} />
-    </View>
-    {value != null && <Slider accessibilityLabel={`${label} 0에서 10`} style={{ marginTop: theme.space[4], height: 40 }} disabled={disabled} minimumValue={0} maximumValue={10} step={1} value={value} onValueChange={onChange} minimumTrackTintColor={theme.data.pain.control} maximumTrackTintColor={theme.border.divider} thumbTintColor={theme.data.pain.control} />}
+function PainScale({ label, value, onChange, disabled = false, showHeading = true, onPreview }) {
+  const [preview, setPreview] = useState(undefined)
+  const dragging = useRef(false)
+  const displayValue = preview ?? value
+  const changePreview = next => {
+    if (disabled) return
+    setPreview(next)
+    onPreview?.(next)
+    // Accessibility adjustments do not start a drag gesture.
+    if (!dragging.current) onChange(next)
+  }
+  const commit = next => {
+    dragging.current = false
+    setPreview(undefined)
+    onPreview?.(undefined)
+    if (!disabled) onChange(next)
+  }
+  return <View style={{ marginTop: theme.space[8] }}>
+    {showHeading && <View style={s.rowBetween}><Text style={s.metricLabel}>{label}</Text><Text style={s.painValue}>{displayValue ?? '—'}<Text style={s.painUnit}> / 10</Text></Text></View>}
+    <Slider accessibilityLabel={`${label} 0에서 10`} style={{ marginTop: theme.space[4], height: 40 }} disabled={disabled} minimumValue={0} maximumValue={10} step={1} value={value ?? 0} onSlidingStart={() => { dragging.current = true }} onValueChange={changePreview} onSlidingComplete={commit} minimumTrackTintColor={theme.data.pain.control} maximumTrackTintColor={theme.border.divider} thumbTintColor={theme.data.pain.control} />
     <View style={s.rowBetween}><Text style={s.tinyMuted}>0 통증 없음</Text><Text style={s.tinyMuted}>10 극심한 통증</Text></View>
   </View>
 }
 
+function SymptomPresence({ label, present, onPresence, value, onScore, disabled = false }) {
+  const [preview, setPreview] = useState(undefined)
+  const showScore = present === true && !!onScore
+  return <View style={{ marginTop: theme.space[12] }}>
+    <View style={s.rowBetween}><Text style={s.metricLabel}>{label}</Text>{showScore && <Text style={s.painValue}>{preview ?? value ?? '—'}<Text style={s.painUnit}> / 10</Text></Text>}</View>
+    <View style={[s.wrap, { marginTop: theme.space[8] }]}>
+      {[[null, '잘 모르겠음'], [true, '있음'], [false, '없음']].map(([answer, text]) => <Chip key={text} label={text} active={(present ?? null) === answer} disabled={disabled} onPress={() => { setPreview(undefined); onPresence(answer) }} activeStyle={selectedSoft} />)}
+    </View>
+    {showScore && <PainScale label={label} value={value} onChange={onScore} onPreview={setPreview} disabled={disabled} showHeading={false} />}
+  </View>
+}
+
+function PainObservation({ label, value, source, recordedAt }) {
+  const hasTime = recordedAt && Number.isFinite(Date.parse(recordedAt))
+  return <View style={{ marginTop: theme.space[12] }}>
+    <View style={s.rowBetween}><Text style={s.metricLabel}>{label}</Text><Text style={s.metricValue}>{measurement(value, '점', '미입력')}</Text></View>
+    {value != null && <Text style={s.cardSub}>{painSourceLabel(source)}{hasTime ? ` · ${recordDate(recordedAt)}` : ''}</Text>}
+  </View>
+}
+
+function RecordingSymptomSummary({ symptoms }) {
+  const labelFor = (options, value) => options.find(item => item.value === value)?.label ?? '미입력'
+  return <>
+    {symptoms.shoulder_pain_before === true && symptoms.pain_before == null
+      ? <View style={[s.rowBetween, { marginTop: theme.space[12] }]}><Text style={s.metricLabel}>촬영 전 어깨 통증</Text><Text style={s.metricValue}>있음</Text></View>
+      : <PainObservation label="촬영 전 어깨 통증" value={symptoms.pain_before} source={symptoms.pain_before_source} recordedAt={symptoms.pain_before_recorded_at} />}
+    {symptoms.pain_during != null && <View style={[s.rowBetween, { marginTop: theme.space[12] }]}><Text style={s.metricLabel}>동작 중 최대 어깨 통증</Text><Text style={s.metricValue}>{measurement(symptoms.pain_during, '점', '미입력')}</Text></View>}
+    {symptoms.shoulder_pain === true && symptoms.pain_after == null
+      ? <View style={[s.rowBetween, { marginTop: theme.space[12] }]}><Text style={s.metricLabel}>동작 후 어깨 통증</Text><Text style={s.metricValue}>있음</Text></View>
+      : <PainObservation label="동작 후 어깨 통증" value={symptoms.pain_after} source={symptoms.pain_after_source} recordedAt={symptoms.pain_after_recorded_at} />}
+    {!!symptoms.pain_phases?.length && <Text style={[s.cardSub, { marginTop: theme.space[12] }]}>통증 발생: {symptoms.pain_phases.map(value => labelFor(painPhaseOptions, value)).join(', ')}</Text>}
+    {symptoms.pain_onset && <Text style={s.cardSub}>통증 시작점: 영상 {symptoms.pain_onset.time_s.toFixed(2)}초 · 환자 회상 입력</Text>}
+    {symptoms.pain_after_duration != null && <Text style={s.cardSub}>동작 후 지속: {labelFor(painDurationOptions, symptoms.pain_after_duration)}</Text>}
+    {symptoms.completion_status != null && <Text style={s.cardSub}>동작 수행: {labelFor(completionOptions, symptoms.completion_status)}{symptoms.completion_status === 'stopped' && symptoms.stop_reason ? ` · 중단 이유: ${labelFor(stopReasonOptions, symptoms.stop_reason)}` : ''}</Text>}
+  </>
+}
+
 function RecordFlow({ onSaved, onBack, catalogState }) {
-  const { draft, ready, storageError, update } = useDraft()
+  const { draft, ready, storageError, update, persist } = useDraft()
   const step = draft.pendingSave ? 3 : draft.step
   const setStep = value => update({ step: value })
   const [movementId, setMovementId] = useState(draft.pendingSave?.movement_id ?? draft.setup.movement_id ?? 'shoulder_flexion')
   const front = isFrontView(movementId)
-  const movement = movementLabel(movementId, catalogState.catalog)
-  const [showHelp, setShowHelp] = useState(!draft.pendingSave && draft.step === 1)
+  const [showHelp, setShowHelp] = useState(false)
+  const [showCaptureSettings, setShowCaptureSettings] = useState(false)
+  const [showFraming, setShowFraming] = useState(false)
   const symptoms = draft.symptoms
   const painRegions = symptoms.pain_regions
   const groupPain = symptoms.group_pain
-  const situations = symptoms.situations
-  const treatments = symptoms.treatments
   const setSymptom = (key, value) => update(current => ({ symptoms: { ...current.symptoms, [key]: typeof value === 'function' ? value(current.symptoms[key]) : value } }))
+  const updateSymptoms = change => update(current => ({ symptoms: change(current.symptoms) }))
   const setPainRegions = regions => update(current => ({ symptoms: {
     ...current.symptoms, pain_regions: regions,
-    group_pain: Object.fromEntries(Object.entries(current.symptoms.group_pain).filter(([key]) => selectedGroups(regions).includes(key))),
+    group_pain: Object.fromEntries(Object.entries(current.symptoms.group_pain).filter(([key]) => selectedGroups(regions).includes(key) || (key === 'neck' && current.symptoms.neck_pain === true))),
   } }))
   const setGroupPain = value => setSymptom('group_pain', value)
-  const setSituations = value => setSymptom('situations', value)
-  const setTreatments = value => setSymptom('treatments', value)
   const [chartWidth, setChartWidth] = useState(0)
   const painGroups = selectedGroups(painRegions)
   const [cameraOpen, setCameraOpen] = useState(false)
   const recording = useCaptureAnalysis(!!draft.pendingSave, ready ? draft : null)
   const submission = useRecordSubmission(recording, onSaved)
-  const inputLocked = !ready || !recording.ready || submission.saving || !!draft.pendingSave
+  const inputLocked = !ready || !recording.ready || !submission.ready || submission.saving || submission.queued || !!draft.pendingSave
   const side = draft.setup.side
   const facing = draft.setup.facing_direction
   const referenceMode = draft.setup.reference_mode || 'none'
@@ -412,56 +469,96 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const [showFacingOverride, setShowFacingOverride] = useState(facingMismatch)
   const [choosing, setChoosing] = useState(false)
   const pickerOpen = useRef(false)
-  const [interrupted, setInterrupted] = useState(false)
+  const cameraPreparation = useRef(null)
+  const [liveCaptureId, setLiveCaptureId] = useState(null)
   const capture = recording.capture
+  const afterSource = capture?.observation?.source === 'camera' && liveCaptureId === capture.file.requestId ? 'after_recording' : 'recalled'
   // A side-view video cannot be re-analysed as front-view abduction, or the reverse.
   const movementChanged = !!capture && (capture.setup.movement_id ?? 'shoulder_flexion') !== movementId
   const analysis = capture?.analysis
   const metrics = analysis?.status === 'completed' ? analysis.result?.metrics : null
   const metricItems = shownMetricKeys(Object.keys(metricNames).filter(key => metrics?.[key]), analysis, capture?.setup.reference_mode || referenceMode)
   const markerFree = metrics ? !!metrics.arm_elevation_deg && analysis.result.reference_mode !== 'aruco_pair' : (capture?.setup.reference_mode || referenceMode) === 'none'
-  const summaryKeys = markerFree ? ['arm_elevation_deg', 'elbow_angle_deg'] : ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg']
+  const summaryKeys = ['arm_elevation_deg', 'elbow_angle_deg']
   // Only the fixable causes behind metrics that are not fully usable; the full reason list stays in the record detail.
   const blockers = metrics ? captureBlockers(metricItems.filter(key => metrics[key].quality.status !== 'available').flatMap(key => metrics[key].quality.reasons), { markerFree, captureProtocol: analysis.result?.versions.protocol }).slice(0, 2) : []
   const pending = analysis && ['queued', 'processing'].includes(analysis.status)
+  const validRecordDate = isRecordDate(toRecordDate(draft.capturedAt))
   const blocked = !ready || !recording.ready || recording.busy || choosing || inputLocked
+  const captureBlocked = blocked || !validRecordDate
+  const saveBlocked = submission.saving || recording.phase === 'preparing' || !submission.ready || !recording.ready || !ready || (!draft.pendingSave && !validRecordDate)
   const statusText = recording.busy
     ? ({ preparing: '촬영 파일 보관 중', uploading: `업로드 중 ${recording.progress}%`, validating: '전송 완료 · 영상 검증 중', requesting: '분석 요청 중' }[recording.phase] || '처리 중')
     : analysis?.status === 'queued' ? '분석 대기 중'
     : analysis?.status === 'processing' ? `움직임 분석 중 ${Math.round(analysis.progress * 100)}%`
-    : analysis?.status === 'completed' ? '분석 완료 · 오차 검증 전'
+    : analysis?.status === 'completed' ? '분석 완료'
     : analysis?.status === 'failed' ? '분석 실패' : '분석 전'
+  const bindPreparedCapture = async item => {
+    // The video keeps its own pre-recording snapshot, so restoration can finish
+    // this association even if the app closes between the two storage writes.
+    await persist(current => current.captureFileRequestId === item.file.requestId ? {} : {
+      setup: item.setup,
+      captureFileRequestId: item.file.requestId,
+      symptoms: item.observation
+        ? { ...bindRecordingSymptoms(current.symptoms, item.observation.preRecording, item.observation.source), ...(item.observation.interrupted ? { completion_status: 'stopped', stop_reason: null } : {}) }
+        : current.symptoms,
+      preRecording: { present: null, pain: null, recordedAt: null },
+      step: 2,
+    })
+  }
   useEffect(() => {
     if (ready && recording.ready && capture && !draft.pendingSave && draft.captureFileRequestId !== capture.file.requestId) {
-      update({ setup: capture.setup, capturedAt: capture.file.capturedAt, captureFileRequestId: capture.file.requestId })
+      void bindPreparedCapture(capture).catch(() => {})
     }
-  }, [ready, recording.ready, capture?.file.requestId])
-  const openCamera = () => {
-    if (blocked) return
+  // A changing analysis result must not reset answers for the same local video.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, recording.ready, capture?.file.requestId, draft.captureFileRequestId])
+  const openCamera = async () => {
+    if (captureBlocked || pickerOpen.current) return
+    pickerOpen.current = true
+    setChoosing(true)
     // New recordings always use the measured-arm-toward-camera direction.
-    if (facingMismatch) setFacing(facingForSide(side))
-    setShowFacingOverride(false)
-    setShowHelp(false)
-    setCameraOpen(true)
-  }
-  const handleRecorded = (uri, wasInterrupted = false) => {
-    setCameraOpen(false)
-    setInterrupted(wasInterrupted)
-    setStep(2)
     const setup = setupForCamera({ ...captureSetup, facing_direction: facingForSide(side) })
-    void recording.select({ uri, name: uri.split('/').pop() || 'capture.mp4' }, setup.side, setup.facing_direction, true, setup)
+    const preRecording = { present: preRecordingPainPresence(draft.preRecording), pain: draft.preRecording?.pain ?? null, recordedAt: draft.preRecording?.recordedAt ?? null }
+    try {
+      await persist({ preRecording })
+      cameraPreparation.current = { setup, preRecording }
+      setShowFacingOverride(false)
+      setShowHelp(false)
+      setCameraOpen(true)
+    } catch {
+      Alert.alert('촬영 전 기록', '촬영 전 상태를 기기에 보관하지 못했어요. 저장 공간을 확인한 뒤 다시 시도해 주세요.')
+    } finally {
+      pickerOpen.current = false
+      setChoosing(false)
+    }
+  }
+  const handleRecorded = (uri, wasInterrupted = false, timing) => {
+    setCameraOpen(false)
+    const prepared = cameraPreparation.current
+    cameraPreparation.current = null
+    const setup = prepared?.setup ?? setupForCamera(captureSetup)
+    void recording.select({ uri, name: uri.split('/').pop() || 'capture.mp4' }, setup.side, setup.facing_direction, true, setup,
+      { source: 'camera', preRecording: prepared?.preRecording, ...timing, interrupted: wasInterrupted },
+      async item => {
+        setLiveCaptureId(item.file.requestId)
+        await bindPreparedCapture(item)
+        setStep(2)
+      })
   }
   const pickVideo = async () => {
-    if (blocked || pickerOpen.current) return
+    if (captureBlocked || pickerOpen.current) return
     pickerOpen.current = true
     setChoosing(true)
     try {
       const result = await DocumentPicker.getDocumentAsync({ type: 'video/*', multiple: false, copyToCacheDirectory: true })
       if (!result.canceled) {
-        setInterrupted(false)
-        setShowHelp(false)
-        setStep(2)
-        await recording.select(result.assets[0], side, facing, true, withoutCaptureProtocol(captureSetup))
+        await recording.select(result.assets[0], side, facing, true, withoutCaptureProtocol(captureSetup), { source: 'library' }, async item => {
+          setLiveCaptureId(null)
+          setShowHelp(false)
+          await bindPreparedCapture(item)
+          setStep(2)
+        })
       }
     } catch (error) {
       Alert.alert('영상 선택', error instanceof Error ? error.message : '영상을 선택하지 못했어요.')
@@ -476,85 +573,98 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   return (
     <View>
       <Header
-        title={step === 1 ? '움직임 기록하기' : step === 2 ? '촬영 결과 확인' : '오늘 몸 상태는 어떤가요?'}
-        subtitle={step === 1 ? '영상과 몸 상태를 기록해 주세요.' : step === 2 ? '촬영한 영상의 실제 분석 결과를 확인해요.' : '증상을 입력하면 오늘 기록이 완료돼요.'}
+        title={step === 1 ? '촬영 준비' : step === 2 ? '촬영 후 기록' : '측정 후 상태'}
+        titleOnly
         onHelp={() => setShowHelp(true)}
         onBack={submission.saving || recording.busy ? undefined : onBack}
       />
       <Stepper step={step} />
       <View style={[s.main, { gap: theme.space[20], paddingTop: theme.space[16] }]}>
         {!!storageError && <Text accessibilityRole="alert" style={[s.tipText, { color: theme.feedback.error.color }]}>{storageError}</Text>}
+        {step !== 2 && !!recording.error && <Text accessibilityRole="alert" style={[s.tipText, { color: theme.feedback.error.color }]}>{recording.error}</Text>}
         {!!submission.error && <Text accessibilityRole="alert" style={[s.tipText, { color: theme.feedback.error.color }]}>{submission.error}</Text>}
         {draft.pendingSave && <Text style={s.chartNote}>저장 요청의 내용을 보존했어요. 아래 버튼으로 같은 기록의 저장 결과를 다시 확인할 수 있어요.</Text>}
 
         {step === 1 && (
           <>
-            <View>
-              <Text style={s.sectionLabel}>기록 시각</Text>
-              <TextInput accessibilityLabel="시간대를 포함한 기록 시각" value={draft.capturedAt} editable={!blocked} autoCapitalize="none" onChangeText={capturedAt => update({ capturedAt })} style={[s.notes, { minHeight: 48 }]} />
-              <Text style={s.cardSub}>기본값은 이번 기록·영상 선택 시각이에요. 과거 영상이면 촬영 시각과 시간대를 직접 입력해 주세요.</Text>
-            </View>
-            <View>
+            <View style={[s.card, s.shadowSm]}>
               <Text style={s.sectionLabel}>동작 선택</Text>
               {!!catalogState.error && <><Text style={[s.cardSub, { color: theme.feedback.error.color }]}>{catalogState.error}</Text><Pressable onPress={catalogState.refresh}><Text style={s.linkText}>동작 안내 다시 불러오기</Text></Pressable></>}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: theme.space[8] }}>
-                {catalogState.catalog?.movements.map(item => (
-                  <Chip key={item.id} label={item.enabled ? item.name : `${item.name} · 준비 중`} active={movementId === item.id} disabled={blocked || !item.enabled} onPress={() => selectMovement(item.id)} activeStyle={selectedSolid} />
+                {catalogState.catalog?.movements.filter(item => item.enabled).map(item => (
+                  <Chip key={item.id} label={item.name} active={movementId === item.id} disabled={blocked} onPress={() => selectMovement(item.id)} activeStyle={selectedSolid} />
                 ))}
               </ScrollView>
-            </View>
-            <View style={s.wrap} pointerEvents={blocked ? 'none' : 'auto'}>
-              {['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '왼팔 측정' : '오른팔 측정'} active={side === value} onPress={() => setSide(value)} activeStyle={selectedSoft} />)}
-            </View>
-            {front ? <Text style={s.cardSub}>카메라를 정면으로 마주 보고 서서 {side === 'left' ? '왼팔' : '오른팔'}을 옆으로 들어요. 정면 촬영은 표식을 쓰지 않아요.</Text> : <View>
-              <Text style={s.cardSub}>측정할 {side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽으로 오게,  {facingForSide(side) === 'left' ? '왼쪽' : '오른쪽'} 얼굴이 카메라에서 보이게 옆으로 서 주세요.</Text>
-              {showFacingOverride ? <>
-                <Text style={[s.cardSub, { marginTop: theme.space[8] }]}>갤러리 영상에서 얼굴이 향한 방향</Text>
-                <View style={s.wrap} pointerEvents={blocked ? 'none' : 'auto'}>
-                  {['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'} active={facing === value} onPress={() => setFacing(value)} activeStyle={selectedSoft} />)}
-                </View>
-                {facingMismatch && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>측정할 팔이 카메라 반대쪽이라 몸에 가려져 검출이 불안정할 수 있어요. 새로 촬영하면 방향이 자동으로 맞춰져요.</Text>}
-              </> : <Pressable disabled={blocked} onPress={() => setShowFacingOverride(true)}><Text style={s.linkText}>이미 찍은 영상의 방향이 다르면 변경</Text></Pressable>}
-            </View>}
-            <View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', front ? '정면 확인' : '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View>
-            {!front && <View>
-              <Text style={s.sectionLabel}>흉곽 기준 표식</Text>
-              <View style={s.wrap}>
-                <Chip label="표식 없이 촬영" active={referenceMode === 'none'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'none' })} activeStyle={selectedSoft} />
-                <Chip label="표식 2개 사용" active={referenceMode === 'aruco_pair'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'aruco_pair' })} activeStyle={selectedSoft} />
+              <View style={[s.segment, { marginTop: theme.space[12] }]}>
+                {['left', 'right'].map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: side === value, disabled: blocked }} disabled={blocked} onPress={() => setSide(value)} style={[s.segmentItem, { minHeight: 44, justifyContent: 'center' }, side === value && s.segmentItemActive]}><Text style={[s.segmentText, side === value && s.segmentTextActive]}>{value === 'left' ? '왼팔' : '오른팔'}</Text></Pressable>)}
               </View>
-            </View>}
-            {front && <><CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} /><CaptureInstructions referenceMode={referenceMode} movementId={movementId} side={side} /></>}
-            <View style={s.row12}>
-              <Pressable disabled={blocked} onPress={openCamera} style={[s.outlineButton, blocked && { opacity: 0.4 }]}><Video size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>영상 촬영</Text></Pressable>
-              <Pressable disabled={blocked} onPress={pickVideo} style={[s.outlineButton, blocked && { opacity: 0.4 }]}><FileDown size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>갤러리에서 업로드</Text></Pressable>
+              <View style={s.preparationDivider}>
+                <RecordDateInput value={draft.capturedAt} onChange={capturedAt => update({ capturedAt })} disabled={blocked} />
+              </View>
+              <View style={s.preparationDivider}>
+                <SymptomPresence label={capture ? '재촬영 전 어깨 통증' : '촬영 전 어깨 통증'} present={preRecordingPainPresence(draft.preRecording)} onPresence={value => update(current => ({ preRecording: setPreRecordingPainPresence(current.preRecording, value) }))} value={draft.preRecording?.pain} onScore={value => update(current => ({ preRecording: setPreRecordingPainScore(current.preRecording, value) }))} disabled={blocked} />
+              </View>
+              <View style={s.preparationDivider}>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: showCaptureSettings }} onPress={() => setShowCaptureSettings(value => !value)} style={s.disclosureRow}>
+                  <View style={[s.flex1, s.wrap]}><Text style={s.sectionTitle}>촬영 설정</Text><Text style={s.tinyMuted}>{front ? '정면' : '측면'} · {referenceMode === 'aruco_pair' && !front ? '표식 2개 사용' : '표식 없음'}</Text></View>
+                  <ChevronDown size={18} color={theme.text.secondary} style={{ transform: [{ rotate: showCaptureSettings ? '180deg' : '0deg' }] }} />
+                </Pressable>
+                {showCaptureSettings && <View style={{ gap: theme.space[16], paddingTop: theme.space[12] }}>
+                  {!front && <View><Text style={s.sectionLabel}>흉곽 기준 표식</Text><View style={s.wrap}>
+                    <Chip label="표식 없음" active={referenceMode === 'none'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'none' })} activeStyle={selectedSoft} />
+                    <Chip label="표식 2개" active={referenceMode === 'aruco_pair'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'aruco_pair' })} activeStyle={selectedSoft} />
+                  </View></View>}
+                  <View><Text style={s.sectionLabel}>촬영 환경 · 선택</Text><View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', front ? '정면 확인' : '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View></View>
+                  {!front && <View>
+                    <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFacingOverride }} disabled={blocked} onPress={() => setShowFacingOverride(value => !value)} style={s.disclosureAction}><Text style={s.linkText}>갤러리 영상 방향 변경</Text></Pressable>
+                    {showFacingOverride && <View style={s.wrap}>{['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'} active={facing === value} disabled={blocked} onPress={() => setFacing(value)} activeStyle={selectedSoft} />)}</View>}
+                  </View>}
+                </View>}
+              </View>
             </View>
-            {movementChanged && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>촬영한 영상은 {movementLabel(capture.setup.movement_id ?? 'shoulder_flexion', catalogState.catalog)} 동작이에요. 선택한 동작으로 기록하려면 다시 촬영해 주세요.</Text>}
-            {capture && !movementChanged && JSON.stringify(capture.setup) !== JSON.stringify(setupForReanalysis(captureSetup, capture.setup)) && <Pressable disabled={blocked || !!pending} onPress={() => { setStep(2); void recording.reanalyze(captureSetup) }} style={s.outlineButton}>
-              <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>선택한 영상에 촬영 조건 적용·재분석</Text>
+            <View pointerEvents={blocked ? 'none' : 'auto'} style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
+              <Text style={s.sectionTitle}>어디가 아픈가요?</Text>
+              <Text style={s.cardSub}>그림에서 아픈 부위를 모두 눌러 주세요. 다시 누르면 해제돼요.</Text>
+              <View style={{ marginTop: theme.space[12] }} onLayout={(e) => setChartWidth(e.nativeEvent.layout.width)}>
+                {chartWidth > 0 && <BodyChart selected={painRegions} onToggle={(id) => toggle(id, painRegions, setPainRegions)} width={chartWidth} />}
+              </View>
+              <Text style={s.selectedRegions}>{painRegions.length > 0 ? painRegions.map(regionLabel).join(', ') : '선택한 부위가 없어요'}</Text>
+            </View>
+            {!front && facingMismatch && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>갤러리 영상에서 측정 팔이 몸에 가려지지 않았는지 확인하세요. 새 촬영의 방향은 자동으로 맞춰집니다.</Text>}
+            {front && <View style={s.card}>
+              <View style={[s.rowBetween, { marginBottom: theme.space[12] }]}>
+                <Text style={s.cardTitle}>촬영 주의사항</Text>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFraming }} onPress={() => setShowFraming(value => !value)} style={s.disclosureAction}><Text style={s.linkText}>{showFraming ? '구도 접기' : '구도 보기'}</Text></Pressable>
+              </View>
+              {showFraming && <View style={{ marginBottom: theme.space[16] }}><CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} /></View>}
+              <CaptureInstructions referenceMode={referenceMode} movementId={movementId} side={side} compact />
+            </View>}
+            {movementChanged && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>현재 영상과 동작이 달라요. 다시 촬영해 주세요.</Text>}
+            {capture && !movementChanged && JSON.stringify(capture.setup) !== JSON.stringify(setupForReanalysis(captureSetup, capture.setup)) && <Pressable disabled={captureBlocked || !!pending} onPress={() => { setStep(2); void recording.reanalyze(captureSetup) }} style={s.outlineButton}>
+              <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>현재 영상에 설정 적용</Text>
             </Pressable>}
-            <Pressable disabled={!capture || blocked} onPress={() => setStep(2)} style={[s.primaryButton, s.primaryShadow, (!capture || blocked) && { opacity: 0.4 }]}>
-              <Text style={s.primaryButtonText}>{capture ? '선택한 영상 결과 보기' : '영상을 촬영하거나 선택해 주세요'}</Text>
-              <ArrowRight size={17} color={theme.text.onDark} />
-            </Pressable>
-            <Pressable disabled={blocked} onPress={() => setStep(3)}><Text style={s.linkText}>영상 없이 증상 기록하기</Text></Pressable>
+            {capture && <Pressable accessibilityRole="button" disabled={captureBlocked} onPress={() => setStep(2)} style={[s.outlineButton, captureBlocked && { opacity: 0.4 }]}><Text style={s.outlineButtonText}>현재 영상으로 계속</Text><ArrowRight size={17} color={theme.text.primary} /></Pressable>}
+            <Pressable accessibilityRole="button" disabled={captureBlocked} onPress={() => setStep(3)} style={s.disclosureAction}><Text style={[s.linkText, { textAlign: 'center' }, captureBlocked && { opacity: 0.4 }]}>영상 없이 증상만 기록</Text></Pressable>
+            <View style={{ gap: theme.space[12] }}>
+              <Pressable accessibilityRole="button" disabled={captureBlocked} onPress={openCamera} style={[s.primaryButton, s.primaryShadow, captureBlocked && { opacity: 0.4 }]}><Video size={19} color={theme.text.onDark} /><Text style={s.primaryButtonText}>{capture ? '다시 촬영' : '영상 촬영'}</Text></Pressable>
+              <Pressable accessibilityRole="button" disabled={captureBlocked} onPress={pickVideo} style={[s.outlineButton, captureBlocked && { opacity: 0.4 }]}><FileDown size={17} color={theme.text.primary} /><Text style={s.outlineButtonText}>갤러리에서 업로드</Text></Pressable>
+            </View>
           </>
         )}
         {step === 2 && (
           <>
-            {capture ? <CapturePreview key={capture.file.uri} uri={capture.file.uri} /> : <View style={s.camera}><Text style={s.cameraCaptionText}>{recording.busy ? '촬영 파일을 준비하고 있어요.' : '사용할 영상이 없어요. 다시 촬영하거나 선택해 주세요.'}</Text></View>}
-            {capture && <Text style={s.cardSub}>{capture.file.name} · {(capture.file.size / 1024 / 1024).toFixed(1)}MiB{capture.video ? ` · ${capture.video.duration_seconds.toFixed(1)}초` : ''}{'\n'}{capture.setup.side === 'left' ? '왼팔' : '오른팔'} 측정 · {isFrontView(capture.setup.movement_id) ? '정면 촬영' : `얼굴이 화면 ${capture.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}`}</Text>}
+            {capture ? <PainOnsetReview key={capture.video?.id ?? capture.file.uri} uri={capture.video ? mediaUrl(capture.video.playback_url) : capture.file.uri} videoId={capture.video?.id} timelineVerified={capture.video?.pain_timeline_verified} analysis={analysis} onset={symptoms.pain_onset} onChange={value => updateSymptoms(current => setPainOnset(current, value))} painFree={(symptoms.pain_phases ?? []).includes('none')} onResponse={value => updateSymptoms(current => setPainOnsetResponse(current, value))} disabled={inputLocked} /> : <View style={s.camera}><Text style={s.cameraCaptionText}>{recording.busy ? '촬영 파일을 준비하고 있어요.' : '사용할 영상이 없어요. 다시 촬영하거나 선택해 주세요.'}</Text></View>}
+            {!!recording.error && !capture && <Pressable onPress={() => setStep(1)} style={s.outlineButton}><Text style={s.outlineButtonText}>촬영 준비로 돌아가기</Text></Pressable>}
             <View style={s.privacy}>
               <View style={s.privacyIcon}><ShieldCheck size={21} color={theme.action.onSoft} /></View>
               <View style={s.flex1}>
                 <Text style={[s.privacyTitle, { fontWeight: theme.fontWeight[700] }]}>{statusText}</Text>
-                <Text style={s.privacyText}>{analysis?.status === 'queued' ? '맥에서 분석 작업자를 실행하면 처리돼요.' : metrics ? `검출된 반복 구간 ${analysis.result.repetitions.length}개 · 지표별 유효 반복 수는 아래에서 확인해요.` : '분석이 완료되면 실제 측정값을 표시해요.'}</Text>
+                {analysis?.status !== 'completed' && <Text style={s.privacyText}>{analysis?.status === 'queued' ? '서버에서 순서대로 영상을 분석하고 있어요.' : '분석이 완료되면 실제 측정값을 표시해요.'}</Text>}
                 {(recording.busy || pending) && <ActivityIndicator color={theme.action.primary} style={{ marginTop: theme.space[8], alignSelf: 'flex-start' }} />}
               </View>
             </View>
-            {interrupted && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>촬영이 중단됐어요. 촬영된 구간을 분석해요.</Text>}
             {!!(recording.error || analysis?.error) && <Text accessibilityRole="alert" style={[s.tipText, { color: theme.feedback.error.color }]}>{recording.error || analysis.error}</Text>}
-            {capture && !blocked && (!analysis || analysis.status === 'failed') && <Pressable onPress={() => { setInterrupted(false); void recording.retry() }} style={s.outlineButton}>
+            {capture && !blocked && (!analysis || analysis.status === 'failed') && <Pressable onPress={() => { void recording.retry() }} style={s.outlineButton}>
               <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>같은 영상으로 분석 {analysis ? '재시도' : '시작'}</Text>
             </Pressable>}
             {blockers.length > 0 && <View accessibilityRole="alert" style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
@@ -566,29 +676,13 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
             </View>}
             <View style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
               <View style={s.rowBetween}>
-                <View>
-                  <Text style={s.sectionTitle}>측정 결과</Text>
-                  <Text style={s.cardSub}>{movement} · 영상에 투영된 2차원 지표</Text>
-                </View>
+                <Text style={s.sectionTitle}>측정 결과</Text>
                 <Activity size={21} color={theme.action.primary} />
               </View>
               <View style={[s.row8, { marginTop: theme.space[16] }]}>
                 {summaryKeys.slice(0, 2).map((key, index) => <MetricPill key={key} label={metricLabel(key, analysis)} value={metrics ? formatMetric(metricValue({ analysis }, key), metrics[key]?.unit) : '—'} tone={index === 0 ? 'brand' : 'neutral'} />)}
               </View>
-              {summaryKeys[2] && <View style={[s.row8, { marginTop: theme.space[8] }]}><MetricPill label={metricLabel(summaryKeys[2], analysis)} value={metrics ? formatMetric(metricValue({ analysis }, summaryKeys[2])) : '—'} tone="neutral" /></View>}
-              {markerFree && <Text style={s.cardSub}>팔 각도는 화면 수직 기준이며 몸통 기울기가 포함돼요. 표식 없는 영상은 흉곽 상대각·흉곽 기울기·어깨 상승을 계산하지 않아요.</Text>}
-              {metrics && metricItems.map(key => {
-                const metric = metrics[key]
-                if (!metric) return null
-                return <View key={key} style={{ marginTop: theme.space[12] }}>
-                  <Text style={s.metricLabel}>{metricLabel(key, analysis)} · {formatMetric(metricValue({ analysis }, key), metric.unit)} · {metric.quality.status === 'available' ? '분석 가능' : metric.quality.status === 'caution' ? '주의' : '측정 불가'}</Text>
-                  <Text style={s.cardSub}>유효 분석 구간 {(metric.quality.valid_duration_ratio * 100).toFixed(0)}% · 유효 반복 {metric.quality.valid_rep_count}회</Text>
-                  <Text style={s.cardSub}>시작 자세 {formatMetric(metric.baseline, metric.unit)} · 시작 대비 변화 {formatMetric(metric.change, metric.unit)}</Text>
-                  {metric.quality.status !== 'available' && captureBlockers(metric.quality.reasons, { markerFree }).slice(0, 1).map(blocker => <Text key={blocker.id} style={s.cardSub}>· {blocker.title}</Text>)}
-                </View>
-              })}
-              <MovementTiming analysis={analysis} />
-              <Text style={s.cardSub}>통증 원인·질환을 판정하지 않아요. 표식축은 옷·피부 표면의 기준이며 해부학적 흉곽축이 아니에요. 몸통 기울기는 흉추 후만각, 머리 지표는 경추 각도가 아니에요.</Text>
+              <Text style={s.cardSub}>똑바로 선 차렷 자세를 0°로 보았을 때, 팔을 위로 들어 올린 각도를 영상으로 추정한 값이에요.</Text>
             </View>
             <View style={s.row12}>
               <Pressable disabled={blocked} onPress={() => setStep(1)} style={[s.outlineButton, { minHeight: 48 }, blocked && { opacity: 0.4 }]}>
@@ -603,61 +697,29 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         {step === 3 && (
           <>
             <View pointerEvents={inputLocked ? 'none' : 'auto'} style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
-              <Text style={s.sectionTitle}>1. 어디가 아픈가요?</Text>
-              <Text style={s.cardSub}>그림에서 아픈 부위를 모두 눌러 주세요. 다시 누르면 해제돼요.</Text>
-              <View style={{ marginTop: theme.space[12] }} onLayout={(e) => setChartWidth(e.nativeEvent.layout.width)}>
-                {chartWidth > 0 && (
-                  <BodyChart
-                    selected={painRegions}
-                    onToggle={(id) => toggle(id, painRegions, setPainRegions)}
-                    width={chartWidth}
-                  />
-                )}
-              </View>
-              <Text style={s.selectedRegions}>
-                {painRegions.length > 0 ? painRegions.map(regionLabel).join(', ') : '선택한 부위가 없어요'}
-              </Text>
-            </View>
-            <View pointerEvents={inputLocked ? 'none' : 'auto'} style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
-              <Text style={s.sectionTitle}>2. 얼마나 아픈가요?</Text>
-              <PainInput label="촬영 전 어깨 통증" value={symptoms.pain_before} disabled={inputLocked} onChange={value => setSymptom('pain_before', value)} />
-              <PainInput label="동작 중 최대 어깨 통증" value={symptoms.pain_during} disabled={inputLocked} onChange={value => setSymptom('pain_during', value)} />
-              {painGroups.map(group => <PainInput key={group} label={`${GROUP_LABELS[group]} 부위 통증`} value={groupPain[group] ?? null} disabled={inputLocked} onChange={value => setGroupPain(previous => ({ ...previous, [group]: value }))} />)}
-              {[["neck_pain", "목 통증 동반"], ["arm_tingling", "팔 저림"]].map(([key, label]) => <View key={key} style={{ marginTop: theme.space[12] }}>
-                <Text style={s.metricLabel}>{label}</Text><View style={[s.wrap, { marginTop: theme.space[8] }]}>{[[null, '미입력'], [true, '있음'], [false, '없음']].map(([value, text]) => <Chip key={text} label={text} active={symptoms[key] === value} disabled={inputLocked} onPress={() => setSymptom(key, value)} activeStyle={selectedSoft} />)}</View>
-              </View>)}
-            </View>
-            <View pointerEvents={inputLocked ? 'none' : 'auto'} style={[s.card, s.shadowSm, { borderRadius: theme.radius[16] }]}>
-              <Text style={s.sectionTitle}>3. 언제 아팠고, 어떤 관리를 했나요?</Text>
-              <Text style={[s.tinyMuted, { marginTop: theme.space[12], marginBottom: theme.space[8], fontSize: theme.fontSize[12] }]}>아팠던 상황</Text>
-              <View style={s.wrap}>
-                {situationOptions.map((item) => (
-                  <Chip key={item} label={item} active={situations.includes(item)} onPress={() => toggle(item, situations, setSituations)} activeStyle={selectedSoft} />
-                ))}
-              </View>
-              <Text style={[s.tinyMuted, { marginTop: theme.space[16], marginBottom: theme.space[8], fontSize: theme.fontSize[12] }]}>최근 운동·치료</Text>
-              <View style={s.wrap}>
-                {treatmentOptions.map((item) => (
-                  <Chip key={item} label={item} active={treatments.includes(item)} onPress={() => toggle(item, treatments, setTreatments)} activeStyle={selectedSoft} />
-                ))}
-              </View>
-              <TextInput accessibilityLabel="운동 기록" value={symptoms.exercise} editable={!inputLocked} onChangeText={value => setSymptom('exercise', value)} maxLength={2000} placeholder="운동 종류·시간 등 (선택)" placeholderTextColor={theme.text.secondary} style={[s.notes, { minHeight: 48, marginTop: theme.space[16] }]} />
+              <Text style={s.sectionTitle}>동작 후 부위별 통증</Text>
+              <SymptomPresence label="어깨 통증" present={shoulderPainPresence(symptoms)} onPresence={value => updateSymptoms(current => setShoulderPainPresence(current, value, afterSource))} value={symptoms.pain_after} onScore={value => updateSymptoms(current => setAfterPain(current, value, afterSource))} disabled={inputLocked} />
+              {painGroups.filter(group => group !== 'shoulder' && group !== 'neck').map(group => <PainScale key={group} label={`${GROUP_LABELS[group]} 부위 통증`} value={groupPain[group] ?? null} disabled={inputLocked} onChange={value => setGroupPain(previous => ({ ...previous, [group]: value }))} />)}
+              <SymptomPresence label="목 통증" present={symptoms.neck_pain} onPresence={value => updateSymptoms(current => setNeckPainPresence(current, value))} value={groupPain.neck} onScore={value => updateSymptoms(current => value === 0 ? setNeckPainPresence(current, false) : { ...current, neck_pain: true, group_pain: { ...current.group_pain, neck: value } })} disabled={inputLocked} />
+              <SymptomPresence label="팔 저림" present={symptoms.arm_tingling} onPresence={value => setSymptom('arm_tingling', value)} disabled={inputLocked} />
+              <Text style={[s.metricLabel, { marginTop: theme.space[20] }]}>기타 통증 부위</Text>
               <TextInput
-                accessibilityLabel="메모"
-                value={symptoms.notes}
-                onChangeText={value => setSymptom('notes', value)}
+                accessibilityLabel="기타 통증 부위"
+                value={symptoms.other_pain_location ?? ''}
+                onChangeText={value => updateSymptoms(current => ({ ...current, other_pain_location: value, ...(value.trim() ? {} : { other_pain_score: null }) }))}
                 editable={!inputLocked}
-                maxLength={5000}
-                placeholder="그 밖에 달라진 점이 있나요? (선택)"
+                maxLength={1000}
+                placeholder="기타 통증 부위를 입력해 주세요"
                 placeholderTextColor={theme.text.secondary}
                 multiline
-                style={[s.notes, { marginTop: theme.space[16] }]}
+                style={[s.notes, { marginTop: theme.space[8] }]}
               />
+              {!!symptoms.other_pain_location?.trim() && <PainScale label="기타 통증 점수" value={symptoms.other_pain_score ?? null} disabled={inputLocked} onChange={value => setSymptom('other_pain_score', value)} />}
             </View>
-            <Pressable disabled={submission.saving || recording.busy || !recording.ready || !ready} onPress={() => void submission.submit(movementId)} style={[s.primaryButton, s.primaryShadow, (submission.saving || recording.busy) && { opacity: 0.4 }]}>
-              <Text style={s.primaryButtonText}>{submission.saving ? '저장 중' : draft.pendingSave ? '같은 내용으로 저장 재시도' : '기록 저장'}</Text>{submission.saving ? <ActivityIndicator color={theme.action.onPrimary} /> : <Check size={17} color={theme.text.onDark} />}
+            <Pressable disabled={saveBlocked} onPress={() => void submission.submit(movementId)} style={[s.primaryButton, s.primaryShadow, saveBlocked && { opacity: 0.4 }]}>
+              <Text style={s.primaryButtonText}>{submission.saving ? '저장 중' : '기록 저장'}</Text>{submission.saving ? <ActivityIndicator color={theme.action.onPrimary} /> : <Check size={17} color={theme.text.onDark} />}
             </Pressable>
-            {capture && !draft.pendingSave && <Pressable disabled={submission.saving || recording.busy} onPress={() => void submission.submit(movementId, true)}><Text style={s.linkText}>영상 없이 증상만 저장</Text></Pressable>}
+            {capture && !draft.pendingSave && <Pressable disabled={saveBlocked} onPress={() => void submission.submit(movementId, true)}><Text style={s.linkText}>영상 없이 증상만 저장</Text></Pressable>}
             <Pressable disabled={inputLocked} onPress={() => setStep(capture ? 2 : 1)}>
               <Text style={s.linkText}>뒤로가기</Text>
             </Pressable>
@@ -665,7 +727,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         )}
       </View>
       <HelpModal visible={showHelp} step={step} onClose={() => setShowHelp(false)} movementId={movementId} referenceMode={referenceMode} side={side} />
-      <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} facingDirection={facing} referenceMode={referenceMode} onClose={() => setCameraOpen(false)} onRecorded={handleRecorded} />
+      <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} facingDirection={facing} referenceMode={referenceMode} onClose={() => { cameraPreparation.current = null; setCameraOpen(false) }} onRecorded={handleRecorded} />
     </View>
   )
 }
@@ -677,8 +739,22 @@ function DetailView({ record, records, catalog, source, onBack }) {
   const [exportError, setExportError] = useState('')
   const [exporting, setExporting] = useState(false)
   const exportLock = useRef(false)
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState('')
+  const retryLock = useRef(false)
+  const detailMounted = useRef(true)
+  useEffect(() => { detailMounted.current = true; return () => { detailMounted.current = false } }, [])
   const previous = previousComparable(record, records)
   const symptoms = record.symptoms
+  const retryAnalysis = async () => {
+    if (retryLock.current || record.analysis?.status !== 'failed' || !record.video_id) return
+    retryLock.current = true; setRetrying(true); setRetryError('')
+    try {
+      await retrySessionAnalysis(record)
+      if (detailMounted.current) source.refresh()
+    } catch (error) { if (detailMounted.current) setRetryError(errorMessage(error)) }
+    finally { retryLock.current = false; if (detailMounted.current) setRetrying(false) }
+  }
   const downloadFrames = async () => {
     if (exportLock.current || record.analysis?.status !== 'completed') return
     exportLock.current = true; setExporting(true); setExportError('')
@@ -689,18 +765,22 @@ function DetailView({ record, records, catalog, source, onBack }) {
   return <View>
     <View style={[s.header, { alignItems: 'center', justifyContent: 'flex-start', gap: theme.space[12] }]}>
       <Pressable accessibilityLabel="기록으로 돌아가기" onPress={onBack} style={s.iconButton}><ArrowLeft size={18} color={theme.text.primary} /></Pressable>
-      <View style={s.flex1}><Text style={s.brand}>{user?.nickname} · 측정 리포트</Text><Text style={[s.title, { fontSize: theme.fontSize[20], marginTop: theme.space[0] }]}>{recordDate(record.captured_at)}</Text><Text style={s.cardSub}>{recordTime(record.captured_at)} · {movementLabel(record.movement_id, catalog)} · {record.setup.side === 'left' ? '왼팔' : '오른팔'}</Text></View>
+      <View style={s.flex1}><Text style={s.brand}>{user?.nickname} · 측정 리포트</Text><Text style={[s.title, { fontSize: theme.fontSize[20], marginTop: theme.space[0] }]}>{recordDate(record.captured_at)}</Text><Text style={s.cardSub}>{movementLabel(record.movement_id, catalog)} · {record.setup.side === 'left' ? '왼팔' : '오른팔'}</Text></View>
     </View>
     <View style={s.main}>
       <DataNotice source={source} />
       {record.video ? <View>
-        <CapturePreview key={record.video.id} uri={mediaUrl(record.video.playback_url)} />
-        <View style={s.durationBadge}><Play size={13} color={theme.text.onDark} fill={theme.text.onDark} /><Text style={s.durationText}>{durationLabel(record.video.duration_seconds)}</Text></View>
+        {symptoms.pain_onset ? <PainOnsetReview key={record.video.id} uri={mediaUrl(record.video.playback_url)} videoId={record.video.id} analysis={record.analysis} onset={symptoms.pain_onset} observation={record.pain_onset_observation} /> : <CapturePreview key={record.video.id} uri={mediaUrl(record.video.playback_url)} />}
+        {!symptoms.pain_onset && <View style={s.durationBadge}><Play size={13} color={theme.text.onDark} fill={theme.text.onDark} /><Text style={s.durationText}>{durationLabel(record.video.duration_seconds)}</Text></View>}
       </View> : <View style={s.camera}><Text style={s.cameraCaptionText}>영상 없이 저장한 증상 기록이에요.</Text></View>}
-      {record.video && <Text style={s.cardSub}>{record.video.original_filename} · {(record.video.size_bytes / 1024 / 1024).toFixed(1)}MiB · {record.video.width}×{record.video.height}</Text>}
       <View style={[s.card, s.shadowSm]}>
         <View style={s.rowBetween}><Text style={s.cardTitle}>움직임 지표</Text><Text style={s.analysisBadge}>{analysisLabel(record)}</Text></View>
         {!!record.analysis?.error && <Text accessibilityRole="alert" style={[s.cardSub, { color: theme.feedback.error.color }]}>{record.analysis.error}</Text>}
+        {record.video_id && record.analysis?.status === 'failed' && <Pressable accessibilityRole="button" disabled={retrying} onPress={() => void retryAnalysis()} style={[s.outlineButton, retrying && { opacity: 0.4 }]}>
+          {retrying ? <ActivityIndicator color={theme.action.primary} /> : <RotateCcw size={17} color={theme.action.primary} />}
+          <Text style={s.linkText}>{retrying ? '재분석 요청 중' : '분석 다시 시도'}</Text>
+        </Pressable>}
+        {!!retryError && <Text accessibilityRole="alert" style={[s.cardSub, { color: theme.feedback.error.color }]}>{retryError}</Text>}
         <View style={{ marginTop: theme.space[16], gap: theme.space[12] }}>
           {Object.entries(metricNames).filter(([key]) => recordMetricKeys(record).includes(key)).map(([key, label], index, entries) => {
             const metric = record.analysis?.status === 'completed' ? record.analysis.result?.metrics[key] : null
@@ -724,19 +804,19 @@ function DetailView({ record, records, catalog, source, onBack }) {
       </View>
       <View style={[s.card, s.shadowSm]}>
         <Text style={s.cardTitle}>증상 기록</Text>
-        <View style={[s.rowBetween, { marginTop: theme.space[16] }]}><Text style={s.metricLabel}>촬영 전 어깨 통증</Text><Text style={s.metricValue}>{measurement(symptoms.pain_before, '점', '미입력')}</Text></View>
-        <View style={[s.rowBetween, { marginTop: theme.space[8] }]}><Text style={s.metricLabel}>동작 중 최대 어깨 통증</Text><Text style={[s.painValue, { fontSize: theme.fontSize[18] }, symptoms.pain_during == null && { color: theme.text.secondary }]}>{measurement(symptoms.pain_during, '점', '미입력')}</Text></View>
-        <View style={[s.wrap, { marginTop: theme.space[12] }]}>
+        <RecordingSymptomSummary symptoms={symptoms} />
+        {(symptoms.pain_regions.length > 0 || symptoms.treatments.length > 0) && <View style={[s.wrap, { marginTop: theme.space[12] }]}>
           {symptoms.pain_regions.map(region => <Text key={region} style={[s.tag, { backgroundColor: theme.data.pain.high.backgroundColor, color: theme.data.pain.high.color }]}>{regionLabel(region)}</Text>)}
           {symptoms.treatments.map((item, index) => <Text key={`${item}-${index}`} style={[s.tag, { backgroundColor: theme.surface.muted, color: theme.text.primary }]}>{item}</Text>)}
-        </View>
+        </View>}
         {!symptoms.pain_regions.length && <Text style={s.cardSub}>선택한 통증 부위 없음</Text>}
         {Object.entries(symptoms.group_pain).map(([key, value]) => <Text key={key} style={s.cardSub}>{GROUP_LABELS[key] || key}: {measurement(value, '점', '미입력')}</Text>)}
-        <Text style={s.cardSub}>목 통증 동반: {symptoms.neck_pain == null ? '미입력' : symptoms.neck_pain ? '있음' : '없음'} · 팔 저림: {symptoms.arm_tingling == null ? '미입력' : symptoms.arm_tingling ? '있음' : '없음'}</Text>
-        <Text style={s.cardSub}>상황: {symptoms.situations.join(', ') || '입력 없음'}</Text>
-        <Text style={s.cardSub}>운동·치료: {symptoms.treatments.join(', ') || '입력 없음'}</Text>
-        <Text style={s.cardSub}>운동 기록: {symptoms.exercise || '입력 없음'}</Text>
-        <Text style={s.quote}>{symptoms.notes || '작성한 메모가 없어요.'}</Text>
+        <Text style={s.cardSub}>목 통증: {symptoms.neck_pain == null ? '잘 모르겠음' : symptoms.neck_pain ? '있음' : '없음'} · 팔 저림: {symptoms.arm_tingling == null ? '잘 모르겠음' : symptoms.arm_tingling ? '있음' : '없음'}</Text>
+        {!!symptoms.other_pain_location?.trim() && <Text style={s.cardSub}>기타 통증 부위: {symptoms.other_pain_location}{symptoms.other_pain_score != null ? ` · ${measurement(symptoms.other_pain_score, '점')}` : ''}</Text>}
+        {!!symptoms.situations.length && <Text style={s.cardSub}>상황: {symptoms.situations.join(', ')}</Text>}
+        {!!symptoms.treatments.length && <Text style={s.cardSub}>운동·치료: {symptoms.treatments.join(', ')}</Text>}
+        {!!symptoms.exercise?.trim() && <Text style={s.cardSub}>운동 기록: {symptoms.exercise}</Text>}
+        {!!symptoms.notes?.trim() && <Text style={s.quote}>{symptoms.notes}</Text>}
       </View>
       <View style={[s.card, s.shadowSm]}><Text style={s.cardTitle}>촬영 조건·분석 이력</Text>
         <Text style={s.cardSub}>{isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면 촬영' : `화면 ${record.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}을 바라봄`} · 렌즈 높이 {record.setup.lens_height_cm == null ? '미입력' : `${record.setup.lens_height_cm}cm`} · 거리 {record.setup.distance_cm == null ? '미입력' : `${record.setup.distance_cm}cm`}</Text>
@@ -787,7 +867,7 @@ function Records({ onOpen, source, catalog }) {
         return <Pressable key={record.id} onPress={() => onOpen(record)} style={[s.recordRow, s.shadowSoft]}>
           <View style={[s.painBox, { backgroundColor: tone.backgroundColor }]}><Text style={[s.painBoxValue, { color: tone.color }]}>{pain ?? '—'}</Text><Text style={[s.painBoxLabel, { color: tone.color }]}>{pain === null ? '미입력' : '통증'}</Text></View>
           <View style={s.flex1}>
-            <Text numberOfLines={1} style={s.recordTitle}>{recordDate(record.captured_at)} · {recordTime(record.captured_at)}</Text>
+            <Text numberOfLines={1} style={s.recordTitle}>{recordDate(record.captured_at)}</Text>
             <Text style={s.recordSub}>{movementLabel(record.movement_id, catalog)} · {record.setup.side === 'left' ? '왼팔' : '오른팔'}</Text>
             <Text style={s.recordSub}>{metricLabel(armMetricKey(record), record.analysis)}: <Text style={s.recordStrong}>{measurement(metricValue(record, armMetricKey(record)))}</Text></Text>
             <Text style={s.recordSub}>{analysisLabel(record)}</Text>
@@ -829,12 +909,20 @@ function BottomNav({ tab, setTab }) {
 }
 
 export default function MotionMonitor() {
+  return <SubmissionOutboxProvider><MonitorScreen /></SubmissionOutboxProvider>
+}
+
+function MonitorScreen() {
   const [accountOpen, setAccountOpen] = useState(false)
   const [tab, setTab] = useState('dashboard')
   const [detail, setDetail] = useState(null)
   const [detailError, setDetailError] = useState('')
   const { ready } = useDraft()
   const source = useSessionData(ready && tab !== 'record')
+  const outbox = useSubmissionOutbox()
+  const savedJobs = outbox.jobs.filter(job => job.state === 'saved').map(job => job.id).join(',')
+  const refreshRecords = source.refresh
+  useEffect(() => { refreshRecords() }, [savedJobs, refreshRecords])
   const catalogState = useMovementCatalog()
   const listed = detail ? source.items.find(item => item.id === detail.id) : null
   const revision = item => Math.max(Date.parse(item?.updated_at ?? '') || 0, Date.parse(item?.analysis?.updated_at ?? '') || 0)
@@ -856,11 +944,12 @@ export default function MotionMonitor() {
       : tab === 'record'
         ? <RecordFlow catalogState={catalogState} onSaved={record => { opened.current += 1; setTab('records'); setDetail(record); setDetailError(''); source.refresh() }} onBack={() => { setTab('dashboard'); source.refresh() }} />
         : <Records source={source} catalog={catalogState.catalog} onOpen={openRecord} />
-  return <AccountMenuContext.Provider value={() => setAccountOpen(true)}><SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
-    <ScrollView key={detail ? detail.id : tab} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>{content}</ScrollView>
+  return <CompletionNotificationsProvider onOpenRecord={record => { setAccountOpen(false); setTab('records'); openRecord(record); source.refresh() }}><AccountMenuContext.Provider value={() => setAccountOpen(true)}><SafeAreaView edges={['top', 'left', 'right']} style={s.screen}>
+    <CompletionNotificationBanner />
+    <ScrollView key={detail ? detail.id : tab} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>{tab !== 'record' && <PendingSubmissionNotice />}{content}</ScrollView>
     {!detail && tab !== 'record' && <BottomNav tab={tab} setTab={setTab} />}
     {accountOpen && <AccountScreen onBack={() => setAccountOpen(false)} />}
-  </SafeAreaView></AccountMenuContext.Provider>
+  </SafeAreaView></AccountMenuContext.Provider></CompletionNotificationsProvider>
 }
 
 const s = StyleSheet.create({
@@ -893,6 +982,9 @@ const s = StyleSheet.create({
   infoButtonDark: { backgroundColor: theme.surface.darkSubtle },
   sectionTitle: { fontSize: theme.fontSize[14], fontWeight: theme.fontWeight[600], color: theme.text.primary },
   sectionLabel: { marginBottom: theme.space[8], fontSize: theme.fontSize[14], fontWeight: theme.fontWeight[600], color: theme.text.primary },
+  preparationDivider: { marginTop: theme.space[8], paddingTop: theme.space[4], borderTopWidth: 1, borderTopColor: theme.border.divider },
+  disclosureRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space[12] },
+  disclosureAction: { minHeight: 44, justifyContent: 'center', paddingVertical: theme.space[8] },
 
   segment: { flexDirection: 'row', gap: theme.space[4], borderRadius: theme.radius[12], backgroundColor: theme.surface.muted, padding: theme.space[4] },
   segmentItem: { flex: 1, alignItems: 'center', borderRadius: theme.radius[9], paddingVertical: theme.space[8] },
@@ -950,13 +1042,13 @@ const s = StyleSheet.create({
   stepTitle: { fontSize: theme.fontSize[14], fontWeight: theme.fontWeight[600], color: theme.text.primary },
   stepText: { marginTop: theme.space[2], fontSize: theme.fontSize[12], lineHeight: theme.lineHeight[18], color: theme.text.secondary },
 
-  stepper: { flexDirection: 'row', alignItems: 'center', gap: theme.space[8], paddingHorizontal: theme.space[20], paddingBottom: theme.space[8] },
+  stepper: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.space[20], paddingBottom: theme.space[8] },
   stepperItem: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.space[8] },
   stepperCircle: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radius[14] },
   stepperText: { fontSize: theme.fontSize[12], fontWeight: theme.fontWeight[700] },
   stepperBar: { flex: 1, height: 4, borderRadius: theme.radius[2] },
 
-  chip: { flexDirection: 'row', alignItems: 'center', gap: theme.space[4], borderRadius: theme.radius.pill, borderWidth: 1, borderColor: theme.border.control, backgroundColor: theme.surface.card, paddingHorizontal: theme.space[12], paddingVertical: theme.space[8] },
+  chip: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.space[4], borderRadius: theme.radius.pill, borderWidth: 1, borderColor: theme.border.control, backgroundColor: theme.surface.card, paddingHorizontal: theme.space[12], paddingVertical: theme.space[8] },
   chipText: { fontSize: theme.fontSize[12], fontWeight: theme.fontWeight[600], color: theme.text.secondary },
 
   primaryButton: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space[8], borderRadius: theme.radius[12], backgroundColor: theme.action.primary },

@@ -4,7 +4,7 @@ import * as Crypto from 'expo-crypto';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, registerCancellation, reportUnauthorized, SessionChangedError } from './auth-session';
 import { isLocalMedia, memberScope, ownedApiUrl } from './auth-scope';
 import { assertDirectionalCaptureResult, CAPTURE_GUIDANCE_MODE } from './capture-check-contract';
-import type { Analysis, AuthResult, CaptureCheckResult, CaptureCheckStage, LocalVideo, Member, Movements, Session, SessionInput, Setup, Side, Video } from './types';
+import type { Analysis, AngleObservation, AuthResult, CaptureCheckResult, CaptureCheckStage, LocalVideo, Member, Movements, Session, SessionInput, Setup, Side, Video } from './types';
 
 // Every team client explicitly selects the same backend. Metro/tunnel addresses
 // must never silently select a different database.
@@ -88,6 +88,7 @@ export const withdrawMember = (current_password: string, token: string) => reque
 export const revokeSession = (token: string) => request<void>('/auth/logout', { method: 'POST' }, { authenticated: false, token, detached: true });
 export const getMovements = () => request<Movements>('/movements', undefined, { authenticated: false });
 export const getAnalysis = (id: string) => request<Analysis>(`/analyses/${encodeURIComponent(id)}`);
+export const getAngleAt = (analysisId: string, timeSeconds: number) => request<AngleObservation>(`/analyses/${encodeURIComponent(analysisId)}/angle-at?${query({ time_s: timeSeconds })}`);
 export const startAnalysis = (video_id: string, setup: Setup, request_id: string) => request<Analysis>('/analyses', { method: 'POST', body: JSON.stringify({ video_id, setup, request_id }) });
 export const saveSession = (body: SessionInput) => request<Session>('/sessions', { method: 'POST', body: JSON.stringify(body) });
 export const getSession = (id: string) => request<Session>(`/sessions/${encodeURIComponent(id)}`);

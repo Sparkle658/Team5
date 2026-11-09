@@ -54,6 +54,204 @@ def test_symptom_only_persists_and_retry_is_idempotent(client):
         assert restarted.get(f"/sessions/{restored['id']}").status_code == 200
 
 
+def test_raised_protocol_roundtrip_retry_and_patch_comparison(client):
+    payload = session_payload(captured_at="2026-11-07")
+    payload["setup"]["capture_protocol"] = "upper-body-side-raised-v1"
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201
+    raised = created.json()
+    assert raised["captured_at"] == "2026-11-07"
+    assert raised["protocol_version"] == "upper-body-side-raised-v1"
+    assert client.post("/sessions", json=payload).json()["id"] == raised["id"]
+    # Unanalysed setup corrections must update the grouping protocol too.
+    legacy = client.patch(f"/sessions/{raised['id']}", json={"setup": {"side": "right", "facing_direction": "left"}})
+    assert legacy.status_code == 200
+    assert legacy.json()["protocol_version"] == "upper-body-side-v2"
+    assert legacy.json()["comparison_key"] != raised["comparison_key"]
+
+
+def test_pre_and_post_symptoms_roundtrip_and_keep_zero_separate_from_missing(client):
+    symptoms = {
+        "pain_before": 0, "pain_during": 5, "pain_after": 2,
+        "pain_before_recorded_at": "2026-10-31T00:00:00Z", "pain_before_source": "before_recording",
+        "pain_after_recorded_at": "2026-10-31T00:01:00Z", "pain_after_source": "after_recording",
+        "pain_phases": ["raising", "after_movement"], "pain_after_duration": "ongoing",
+        "completion_status": "stopped", "stop_reason": "pain",
+    }
+    payload = session_payload(symptoms=symptoms)
+    saved = client.post("/sessions", json=payload)
+    assert saved.status_code == 201
+    record_id = saved.json()["id"]
+    assert client.post("/sessions", json=payload).json()["id"] == record_id
+    restored = client.get(f"/sessions/{record_id}").json()["symptoms"]
+    assert restored["pain_before"] == 0
+    assert restored["pain_after"] == 2
+    assert restored["pain_before_source"] == "before_recording"
+    assert restored["pain_after_source"] == "after_recording"
+    assert restored["pain_before_recorded_at"] == "2026-10-31T09:00:00+09:00"
+    assert restored["pain_after_recorded_at"] == "2026-10-31T09:01:00+09:00"
+    assert restored["pain_phases"] == ["raising", "after_movement"]
+    assert restored["pain_after_duration"] == "ongoing"
+    assert restored["completion_status"] == "stopped"
+    assert restored["stop_reason"] == "pain"
+    assert client.get("/sessions").json()["items"][0]["symptoms"] == restored
+
+
+def test_legacy_symptoms_keep_original_response_loss_retry_hash(client):
+    from backend.main import fingerprint
+
+    # This is the canonical body stored before timing fields were introduced.
+    # Simulate an already committed old request whose response the client lost.
+    old_body = {
+        "captured_at": "2026-10-31T09:00:00+09:00", "movement_id": "shoulder_flexion",
+        "setup": {"side": "right", "facing_direction": "left", "lens_height_cm": None,
+                  "distance_cm": None, "tripod_used": False, "side_view_confirmed": False,
+                  "level_confirmed": False, "lighting": "", "clothing": "", "notes": ""},
+        "video_id": None, "analysis_id": None,
+        "symptoms": {"pain_before": 0, "pain_during": None, "pain_regions": [], "group_pain": {},
+                     "neck_pain": None, "arm_tingling": None, "situations": [], "treatments": [],
+                     "exercise": "", "notes": "분석 없이도 보존"},
+    }
+    first = client.post("/sessions", json=session_payload())
+    assert first.status_code == 201
+    with db.transaction(client.app.state.data_dir) as connection:
+        connection.execute("UPDATE sessions SET request_hash=?,symptoms=? WHERE id=?",
+                           (fingerprint(old_body), db.encode(old_body["symptoms"]), first.json()["id"]))
+    retried = client.post("/sessions", json=session_payload())
+    assert retried.status_code == 201
+    assert retried.json()["id"] == first.json()["id"]
+    symptoms = retried.json()["symptoms"]
+    assert "pain_after" not in symptoms
+    assert "pain_before_source" not in symptoms
+    assert "other_pain_location" not in symptoms
+    assert "other_pain_score" not in symptoms
+    assert "shoulder_pain" not in symptoms
+    assert "shoulder_pain_before" not in symptoms
+    assert symptoms["pain_before"] == 0
+
+
+def test_other_pain_location_roundtrip_retry_and_patch(client):
+    text = "오른쪽 팔꿈치 바깥쪽과 손목\n컴퓨터 작업 후 더 아파요."
+    payload = session_payload(symptoms={"pain_before": 0, "pain_after": 4, "neck_pain": True,
+                                       "group_pain": {"neck": 3}, "other_pain_location": text, "other_pain_score": 2})
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201, created.text
+    saved = created.json()
+    assert saved["symptoms"]["other_pain_location"] == text
+    assert saved["symptoms"]["other_pain_score"] == 2
+    assert saved["symptoms"]["pain_after"] == 4
+    assert saved["symptoms"]["group_pain"]["neck"] == 3
+    assert saved["symptoms"]["pain_regions"] == []
+    assert client.post("/sessions", json=payload).json()["id"] == saved["id"]
+    assert client.get(f"/sessions/{saved['id']}").json()["symptoms"]["other_pain_location"] == text
+    changed = client.patch(f"/sessions/{saved['id']}", json={"symptoms": {**saved["symptoms"], "other_pain_location": "", "other_pain_score": None}})
+    assert changed.status_code == 200
+    assert changed.json()["symptoms"]["other_pain_location"] == ""
+    assert changed.json()["symptoms"]["other_pain_score"] is None
+
+
+@pytest.mark.parametrize("value", ["가" * 1001, None, ["팔꿈치"]])
+def test_other_pain_location_rejects_overlong_or_nontext(client, value):
+    response = client.post("/sessions", json=session_payload(symptoms={"other_pain_location": value}))
+    assert response.status_code == 422
+    assert client.get("/sessions").json()["total"] == 0
+
+
+@pytest.mark.parametrize("score", [0, 10, None])
+def test_other_pain_score_keeps_zero_and_unknown_distinct(client, score):
+    response = client.post("/sessions", json=session_payload(symptoms={"other_pain_location": "오른쪽 팔꿈치", "other_pain_score": score}))
+    assert response.status_code == 201
+    assert response.json()["symptoms"]["other_pain_score"] == score
+
+
+@pytest.mark.parametrize("symptoms", [
+    {"other_pain_location": "팔꿈치", "other_pain_score": -1},
+    {"other_pain_location": "팔꿈치", "other_pain_score": 11},
+    {"other_pain_location": "팔꿈치", "other_pain_score": 1.5},
+    {"other_pain_location": "팔꿈치", "other_pain_score": True},
+    {"other_pain_location": "팔꿈치", "other_pain_score": "3"},
+    {"other_pain_score": 3}, {"other_pain_location": "  ", "other_pain_score": 0},
+])
+def test_other_pain_score_requires_integer_range_and_location(client, symptoms):
+    response = client.post("/sessions", json=session_payload(symptoms=symptoms))
+    assert response.status_code == 422
+    assert client.get("/sessions").json()["total"] == 0
+
+
+@pytest.mark.parametrize("presence,score", [(True, None), (True, 4), (False, 0), (None, None)])
+def test_shoulder_pain_presence_is_separate_from_unselected_intensity(client, presence, score):
+    payload = session_payload(symptoms={"shoulder_pain": presence, "pain_after": score})
+    first = client.post("/sessions", json=payload)
+    assert first.status_code == 201, first.text
+    saved = first.json()
+    assert saved["symptoms"]["shoulder_pain"] is presence
+    assert saved["symptoms"]["pain_after"] == score
+    assert client.post("/sessions", json=payload).json()["id"] == saved["id"]
+    restored = client.get(f"/sessions/{saved['id']}").json()["symptoms"]
+    assert restored["shoulder_pain"] is presence and restored["pain_after"] == score
+    patched = client.patch(f"/sessions/{saved['id']}", json={"symptoms": {**restored, "shoulder_pain": None, "pain_after": None}})
+    assert patched.status_code == 200
+    assert patched.json()["symptoms"]["shoulder_pain"] is None
+
+
+@pytest.mark.parametrize("value", [0, 1, "yes", "false"])
+def test_shoulder_pain_presence_requires_boolean_or_null(client, value):
+    assert client.post("/sessions", json=session_payload(symptoms={"shoulder_pain": value})).status_code == 422
+
+
+@pytest.mark.parametrize("presence,score", [(True, None), (True, 4), (False, 0), (None, None)])
+def test_pre_shoulder_presence_roundtrip_preserves_unselected_score_and_post_state(client, presence, score):
+    payload = session_payload(symptoms={"shoulder_pain_before": presence, "pain_before": score,
+                                       "shoulder_pain": True, "pain_after": 6})
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201, created.text
+    saved = created.json()
+    assert client.post("/sessions", json=payload).json()["id"] == saved["id"]
+    symptoms = client.get(f"/sessions/{saved['id']}").json()["symptoms"]
+    assert symptoms["shoulder_pain_before"] is presence and symptoms["pain_before"] == score
+    assert symptoms["shoulder_pain"] is True and symptoms["pain_after"] == 6
+
+
+@pytest.mark.parametrize("value", [0, 1, "yes", "false"])
+def test_pre_shoulder_presence_requires_boolean_or_null(client, value):
+    assert client.post("/sessions", json=session_payload(symptoms={"shoulder_pain_before": value})).status_code == 422
+
+
+@pytest.mark.parametrize("symptoms", [
+    {"pain_after": 11}, {"pain_after": -1}, {"pain_after": True}, {"pain_after": 1.5},
+    {"pain_before_recorded_at": "2026-10-31T09:00:00"},
+    {"pain_after_recorded_at": "2026-10-31T09:00:00"},
+    {"pain_before_source": "after_recording"}, {"pain_after_source": "before_recording"},
+    {"pain_phases": ["none", "raising"]}, {"pain_phases": ["raising", "raising"]},
+    {"pain_phases": ["unknown_phase"]}, {"pain_after_duration": "forever"},
+    {"completion_status": "completed", "stop_reason": "pain"}, {"stop_reason": "pain"},
+    {"completion_status": "stopped", "stop_reason": "unknown_reason"},
+])
+def test_invalid_post_recording_answers_are_rejected(client, symptoms):
+    response = client.post("/sessions", json=session_payload(symptoms=symptoms))
+    assert response.status_code == 422
+    assert client.get("/sessions").json()["total"] == 0
+
+
+def test_recalled_and_unknown_post_recording_answers_are_preserved(client):
+    symptoms = {"pain_before": None, "pain_after": 0, "pain_after_source": "recalled",
+                "pain_after_recorded_at": "2026-11-02T12:00:00+09:00", "pain_phases": ["none"],
+                "pain_after_duration": "none", "completion_status": "completed", "stop_reason": None}
+    saved = client.post("/sessions", json=session_payload(symptoms=symptoms))
+    assert saved.status_code == 201
+    actual = saved.json()["symptoms"]
+    assert actual["pain_before"] is None
+    assert actual["pain_after"] == 0
+    assert actual["pain_after_source"] == "recalled"
+    assert actual["pain_phases"] == ["none"]
+    patched = client.patch(f"/sessions/{saved.json()['id']}", json={"symptoms": {
+        **symptoms, "pain_phases": [], "pain_after_duration": "unknown", "completion_status": None,
+    }})
+    assert patched.status_code == 200
+    assert patched.json()["symptoms"]["pain_after_duration"] == "unknown"
+    assert patched.json()["symptoms"]["completion_status"] is None
+
+
 def test_same_request_different_payload_conflicts(client):
     payload = session_payload()
     client.post("/sessions", json=payload)
@@ -138,6 +336,22 @@ def test_filters_use_korean_capture_date(client):
     client.post("/sessions", json=session_payload(captured_at="2026-10-30T16:00:00+00:00"))
     assert client.get("/sessions?date_from=2026-10-31&date_to=2026-10-31").json()["total"] == 1
     assert client.get("/sessions?date_from=2026-11-01&date_to=2026-10-01").status_code == 422
+
+
+def test_date_only_record_roundtrip_filters_and_retry(client):
+    payload = session_payload(captured_at="2024-02-29")
+    saved = client.post("/sessions", json=payload)
+    assert saved.status_code == 201
+    assert saved.json()["captured_at"] == "2024-02-29"
+    assert client.post("/sessions", json=payload).json()["id"] == saved.json()["id"]
+    assert client.get(f"/sessions/{saved.json()['id']}").json()["captured_at"] == "2024-02-29"
+    assert client.get("/sessions?date_from=2024-02-29&date_to=2024-02-29").json()["total"] == 1
+    assert client.get("/sessions?date_from=2024-03-01").json()["total"] == 0
+
+
+@pytest.mark.parametrize("value", ["2026-02-29", "1900-02-29", "2026-04-31", "2026-13-01", "2026-1-7", "2026-11-07T00:00:00"])
+def test_invalid_record_dates_are_rejected(client, value):
+    assert client.post("/sessions", json=session_payload(captured_at=value)).status_code == 422
 
 
 def test_upload_native_filename_and_idempotent_retry(client, monkeypatch):
