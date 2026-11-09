@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { COMFORT_CAPTURE_PROTOCOL, RAISED_CAPTURE_PROTOCOL, baselineLabel, setupForCamera, setupForReanalysis, withoutCaptureProtocol } from '../src/lib/capture-source.ts';
+import { COMFORT_CAPTURE_PROTOCOL, RAISED_CAPTURE_PROTOCOL, baselineLabel, setupForCamera, setupForLibrary, setupForReanalysis, withoutCaptureProtocol } from '../src/lib/capture-source.ts';
 import type { Setup } from '../src/lib/types.ts';
 
 const original: Setup = { movement_id: 'shoulder_flexion', side: 'left', facing_direction: 'right', lens_height_cm: null, distance_cm: null, tripod_used: false, side_view_confirmed: false, level_confirmed: false, lighting: '', clothing: '', notes: '' };
@@ -29,4 +29,18 @@ test('new comfort videos and existing raised videos never exchange their protoco
   assert.equal(setupForReanalysis(raised, comfort).capture_protocol, COMFORT_CAPTURE_PROTOCOL);
   assert.equal(setupForReanalysis(comfort, raised).capture_protocol, RAISED_CAPTURE_PROTOCOL);
   assert.equal(baselineLabel(comfort.capture_protocol), '편안한 시작 자세');
+});
+
+test('reanalysis keeps measured recording conditions; gallery files carry none', () => {
+  const recorded: Setup = { ...original, tripod_used: true, level_confirmed: true, side_view_confirmed: true, device_roll_deg: 0.8, device_roll_range_deg: 0.4 };
+  const again = setupForReanalysis({ ...original, lighting: 'bright' }, recorded);
+  assert.equal(again.lighting, 'bright');
+  assert.equal(again.device_roll_deg, 0.8);
+  assert.equal(again.tripod_used, true);
+  assert.deepEqual(setupForReanalysis(original, original), original);
+  const picked = setupForLibrary({ ...recorded, capture_protocol: COMFORT_CAPTURE_PROTOCOL });
+  assert.equal(picked.device_roll_deg, undefined);
+  assert.equal(picked.capture_protocol, undefined);
+  assert.equal(picked.level_confirmed, false);
+  assert.equal(picked.side_view_confirmed, false);
 });

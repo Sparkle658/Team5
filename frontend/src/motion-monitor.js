@@ -34,7 +34,7 @@ import {
   X,
 } from 'lucide-react-native'
 import CameraRecorder from './camera-recorder'
-import { baselineLabel, setupForCamera, setupForReanalysis, withoutCaptureProtocol } from './lib/capture-source'
+import { baselineLabel, setupForCamera, setupForLibrary, setupForReanalysis } from './lib/capture-source'
 import { CaptureInstructions } from './components/CaptureInstructions'
 import { RecordDateInput } from './components/RecordDateInput'
 import { FramingGuide } from './components/FramingGuide'
@@ -46,6 +46,7 @@ import { PainOnsetReview } from './components/PainOnsetReview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
 import { captureBlockers, qualityReason } from './lib/quality-labels'
 import { facingForSide, isFrontView } from './lib/capture-protocol'
+import { deviceSummary, deviceWarning, summarizeRoll } from './lib/device-level'
 import { useDraft } from './lib/draft'
 import { bindRecordingSymptoms, completionOptions, painDurationOptions, painPhaseOptions, painSourceLabel, preRecordingPainPresence, setPreRecordingPainPresence, setPreRecordingPainScore, setAfterPain, setNeckPainPresence, setShoulderPainPresence, shoulderPainPresence, setPainOnset, setPainOnsetResponse, stopReasonOptions } from './lib/symptom-recording'
 import { useAuth } from './lib/auth'
@@ -537,9 +538,12 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
     setCameraOpen(false)
     const prepared = cameraPreparation.current
     cameraPreparation.current = null
-    const setup = prepared?.setup ?? setupForCamera(captureSetup)
+    // Level and stability come from the motion sensor; placement from the abduction checklist
+    // (flexion placement by the server framing check).
+    const { device = summarizeRoll([]), side_view_confirmed, ...times } = timing ?? {}
+    const setup = { ...(prepared?.setup ?? setupForCamera(captureSetup)), ...device, side_view_confirmed: !!side_view_confirmed }
     void recording.select({ uri, name: uri.split('/').pop() || 'capture.mp4' }, setup.side, setup.facing_direction, true, setup,
-      { source: 'camera', preRecording: prepared?.preRecording, ...timing, interrupted: wasInterrupted },
+      { source: 'camera', preRecording: prepared?.preRecording, ...times, interrupted: wasInterrupted },
       async item => {
         setLiveCaptureId(item.file.requestId)
         await bindPreparedCapture(item)
@@ -553,7 +557,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
     try {
       const result = await DocumentPicker.getDocumentAsync({ type: 'video/*', multiple: false, copyToCacheDirectory: true })
       if (!result.canceled) {
-        await recording.select(result.assets[0], side, facing, true, withoutCaptureProtocol(captureSetup), { source: 'library' }, async item => {
+        await recording.select(result.assets[0], side, facing, true, setupForLibrary(captureSetup), { source: 'library' }, async item => {
           setLiveCaptureId(null)
           setShowHelp(false)
           await bindPreparedCapture(item)
@@ -614,7 +618,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                     <Chip label="표식 없음" active={referenceMode === 'none'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'none' })} activeStyle={selectedSoft} />
                     <Chip label="표식 2개" active={referenceMode === 'aruco_pair'} disabled={blocked} onPress={() => setSetup({ reference_mode: 'aruco_pair' })} activeStyle={selectedSoft} />
                   </View></View>}
-                  <View><Text style={s.sectionLabel}>촬영 환경 · 선택</Text><View style={s.wrap}>{[['tripod_used', '삼각대 고정'], ['side_view_confirmed', front ? '정면 확인' : '측면 확인'], ['level_confirmed', '수평 확인']].map(([key, label]) => <Chip key={key} label={label} active={draft.setup[key]} disabled={blocked} onPress={() => setSetup({ [key]: !draft.setup[key] })} activeStyle={selectedSoft} />)}</View></View>
+                  <Text style={s.cardSub}>촬영 화면에서 휴대폰 수평을 자동으로 측정하고, 촬영 중 흔들림도 함께 기록해요.</Text>
                   {!front && <View>
                     <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFacingOverride }} disabled={blocked} onPress={() => setShowFacingOverride(value => !value)} style={s.disclosureAction}><Text style={s.linkText}>갤러리 영상 방향 변경</Text></Pressable>
                     {showFacingOverride && <View style={s.wrap}>{['left', 'right'].map(value => <Chip key={value} label={value === 'left' ? '얼굴이 화면 왼쪽' : '얼굴이 화면 오른쪽'} active={facing === value} disabled={blocked} onPress={() => setFacing(value)} activeStyle={selectedSoft} />)}</View>}
@@ -654,6 +658,8 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         {step === 2 && (
           <>
             {capture ? <PainOnsetReview key={capture.video?.id ?? capture.file.uri} uri={capture.video ? mediaUrl(capture.video.playback_url) : capture.file.uri} videoId={capture.video?.id} timelineVerified={capture.video?.pain_timeline_verified} analysis={analysis} onset={symptoms.pain_onset} onChange={value => updateSymptoms(current => setPainOnset(current, value))} painFree={(symptoms.pain_phases ?? []).includes('none')} onResponse={value => updateSymptoms(current => setPainOnsetResponse(current, value))} disabled={inputLocked} /> : <View style={s.camera}><Text style={s.cameraCaptionText}>{recording.busy ? '촬영 파일을 준비하고 있어요.' : '사용할 영상이 없어요. 다시 촬영하거나 선택해 주세요.'}</Text></View>}
+            {capture && deviceSummary(capture.setup) && <Text style={s.cardSub}>{deviceSummary(capture.setup)}</Text>}
+            {capture && deviceWarning(capture.setup) && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>{deviceWarning(capture.setup)}</Text>}
             {!!recording.error && !capture && <Pressable onPress={() => setStep(1)} style={s.outlineButton}><Text style={s.outlineButtonText}>촬영 준비로 돌아가기</Text></Pressable>}
             <View style={s.privacy}>
               <View style={s.privacyIcon}><ShieldCheck size={21} color={theme.action.onSoft} /></View>
@@ -820,7 +826,9 @@ function DetailView({ record, records, catalog, source, onBack }) {
       </View>
       <View style={[s.card, s.shadowSm]}><Text style={s.cardTitle}>촬영 조건·분석 이력</Text>
         <Text style={s.cardSub}>{isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면 촬영' : `화면 ${record.setup.facing_direction === 'left' ? '왼쪽' : '오른쪽'}을 바라봄`} · 렌즈 높이 {record.setup.lens_height_cm == null ? '미입력' : `${record.setup.lens_height_cm}cm`} · 거리 {record.setup.distance_cm == null ? '미입력' : `${record.setup.distance_cm}cm`}</Text>
-        <Text style={s.cardSub}>삼각대 {record.setup.tripod_used ? '확인' : '미확인'} · {isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면' : '측면'} {record.setup.side_view_confirmed ? '확인' : '미확인'} · 수평 {record.setup.level_confirmed ? '확인' : '미확인'}</Text>
+        {/* Records before the motion sensor kept the old manual check chips. */}
+        <Text style={s.cardSub}>{deviceSummary(record.setup) ?? `삼각대 ${record.setup.tripod_used ? '확인' : '미확인'} · 수평 ${record.setup.level_confirmed ? '확인' : '미확인'} (수동 체크)`} · {isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면' : '측면'} {record.setup.side_view_confirmed ? '확인' : '미확인'}</Text>
+        {deviceWarning(record.setup) && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>{deviceWarning(record.setup)}</Text>}
         <Text style={s.cardSub}>흉곽 기준: {record.analysis?.result?.versions.metric === '2d-angles-v1' ? '이전 버전의 어깨–골반 기준' : record.setup.reference_mode === 'aruco_pair' ? '표식 2개 · 표면 움직임 대리지표' : '표식 없음 · 화면 수직 기준 팔 각도'}</Text>
         <Text style={s.cardSub}>조명: {record.setup.lighting || '미입력'} · 복장: {record.setup.clothing || '미입력'}{record.setup.notes ? `\n${record.setup.notes}` : ''}</Text>
         <Text style={s.cardSub}>{record.analysis_history?.length ? record.analysis_history.map(item => `${item.id.slice(0, 8)} · ${analysisLabel({ analysis: item, video_id: item.video_id })}`).join('\n') : '분석 이력 없음'}</Text>

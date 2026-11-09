@@ -91,6 +91,10 @@ class CaptureSetup(Contract):
     tripod_used: bool = False
     side_view_confirmed: bool = False
     level_confirmed: bool = False
+    # In-app recordings: phone roll from the motion sensor (median |roll| and its range while
+    # recording). Arm angles use the screen vertical, so roll adds directly to them.
+    device_roll_deg: float | None = Field(default=None, ge=0, le=90)
+    device_roll_range_deg: float | None = Field(default=None, ge=0, le=180)
     lighting: str = Field(default="", max_length=200)
     clothing: str = Field(default="", max_length=200)
     notes: str = Field(default="", max_length=2000)

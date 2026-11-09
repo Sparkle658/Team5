@@ -115,11 +115,17 @@ SETUP_LABELS = {
     "reference_mode": "흉곽 기준 방식",
     "lens_height_cm": "렌즈 높이(cm)",
     "distance_cm": "촬영 거리(cm)",
-    "tripod_used": "삼각대 사용",
+    # In-app recordings derive these two from the motion sensor; older records were manual checks.
+    "tripod_used": "촬영 중 고정",
     "side_view_confirmed": "측면 배치 확인",
     "level_confirmed": "수평 확인",
     "lighting": "조명",
     "clothing": "복장",
+}
+# Measured per recording, so they are reported but never split comparison groups.
+DEVICE_LABELS = {
+    "device_roll_deg": "휴대폰 기울기(°)",
+    "device_roll_range_deg": "촬영 중 흔들림(°)",
 }
 COMPARISON_SETUP_FIELDS = (
     *SETUP_LABELS,
@@ -240,7 +246,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
     columns = [
         "session_id", "participant_id", "captured_at", "movement_id",
         "video_id", "original_filename", "analysis_id", "analysis_status", "analysis_error",
-        "comparison_key", *SETUP_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
+        "comparison_key", *SETUP_LABELS, *DEVICE_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
         "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain", "arm_tingling", "situations",
         "treatments", "exercise", "notes", "versions", "processing_seconds",
         "repetition_reference", "dynamics", "marker_baseline", "capture_protocol", "protocol_version", "baseline_reference",
@@ -275,7 +281,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "analysis_status": analysis.get("status"),
             "analysis_error": analysis.get("error"),
             "comparison_key": comparison_key(session),
-            **{name: setup.get(name) for name in SETUP_LABELS},
+            **{name: setup.get(name) for name in (*SETUP_LABELS, *DEVICE_LABELS)},
             "capture_notes": setup.get("notes"),
             **{name: symptoms.get(name) for name in (
                 "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS, "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain",
@@ -725,7 +731,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         ])
         direction_labels = {"left": "왼쪽", "right": "오른쪽"}
         conditions = []
-        for key, label in SETUP_LABELS.items():
+        for key, label in {**SETUP_LABELS, **DEVICE_LABELS}.items():
             value = setup.get(key)
             if key in ("side", "facing_direction"):
                 value = direction_labels.get(value, value)
