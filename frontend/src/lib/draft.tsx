@@ -5,13 +5,16 @@ import { commitAfterWrite } from './recording-helpers';
 import { useAuth } from './auth';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent } from './auth-session';
 import { memberWriteQueue } from './member-storage';
+import { newSymptoms } from './symptom-recording';
+import { todayRecordDate } from './record-date';
 import type { Draft } from './types';
 
 export function newDraft(): Draft {
   return {
     requestId: Crypto.randomUUID(),
-    capturedAt: new Date().toISOString(),
+    capturedAt: todayRecordDate(),
     captureFileRequestId: null,
+    preRecording: { present: null, pain: null, recordedAt: null },
     setup: {
       movement_id: 'shoulder_flexion',
       side: 'right',
@@ -26,18 +29,7 @@ export function newDraft(): Draft {
       clothing: '',
       notes: '',
     },
-    symptoms: {
-      pain_before: null,
-      pain_during: null,
-      pain_regions: [],
-      group_pain: {},
-      neck_pain: null,
-      arm_tingling: null,
-      situations: [],
-      treatments: [],
-      exercise: '',
-      notes: '',
-    },
+    symptoms: newSymptoms(),
     localVideo: null,
     video: null,
     analysis: null,

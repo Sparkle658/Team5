@@ -47,7 +47,7 @@ Expo 58 앱의 색상·카드·신체 부위 그림·슬라이더를 재사용�
 
 `symptoms`: pain_before, pain_during, pain_regions, group_pain, neck_pain, arm_tingling, situations, treatments, exercise, notes. 통증은 정수 0–10 또는 null입니다. 미입력은 0이 아닙니다.
 
-기록에는 시간대가 포함된 captured_at을 사용하고 서버에서 한국 시간으로 정규화합니다. 과거 영상은 앱에서 실제 촬영 시각을 수정합니다. 목록 기간 필터도 기록의 한국 날짜 기준입니다.
+새 기록의 captured_at은 YYYY-MM-DD 날짜만 저장합니다. 이전 시간대 포함 값은 조회·재시도 호환성을 위해 유지하며 목록 기간 필터는 한국 날짜 기준입니다.
 
 ## 중복·실패·복구
 
@@ -173,3 +173,11 @@ npm start -- --lan --clear
 `POST /capture-checks`는 인증된 JPEG 요청을 메모리에서 처리합니다. 단일 추론 실행기는 API 이벤트 루프 밖에서 동작하고 혼잡 시 429를 반환하며 요청 간 사람 추적 상태를 공유하지 않습니다. 임계값은 `configs/capture_check.json`에 분리합니다. `upper-body-side-comfort-v1`만 편안한 기준 분석에 적용하고, 기존/갤러리/raised 프로토콜과 comparison_key를 분리합니다. 측정 횟수는 영상 관측으로 계산하며 안내 횟수를 결과에 넣지 않습니다. 완료·부분 동작, 최대각·동작 시간·속력과 결측을 유지합니다.
 
 실제 사람 자료의 구도/각도 정확도와 Android/iPhone의 사진·미리보기·영상 화각, 종료 음성은 추가 검증 대상입니다. [Expo Camera 58](https://docs.expo.dev/versions/v58.0.0/sdk/camera/), [Expo Speech 58](https://docs.expo.dev/versions/v58.0.0/sdk/speech/).
+
+## 최신 구현 2 — 날짜와 촬영 전후 통증·시점 기록
+
+새 기록은 `YYYY-MM-DD`를 저장하며 기존 시간대 포함 기록·동결된 저장 재시도 본문은 유지합니다. 3단계 제목은 촬영 준비/촬영 후 기록/측정 후 상태이고 헤더 부제·닉네임·중복 지침과 파일 기술 정보를 제거합니다.
+
+촬영 전 어깨 통증은 `preRecording` 초안에서 해당 카메라 영상에 고정합니다. 갤러리에는 촬영 전 상태를 임의로 연결하지 않습니다. 전후 어깨 통증 여부(`shoulder_pain_before`, `shoulder_pain`)와 점수(`pain_before`, `pain_after`)를 분리해 있음+점수 미선택, 없음+0점, 모름을 구분합니다. 목 있음이면 점수를 바로 입력하며 기타 부위는 자유서술+점수입니다. 사후 입력으로 사전 값을 바꾸지 않습니다. 삭제된 질문의 과거 데이터는 보존합니다.
+
+통증 시작 구간은 서버의 정규화 재생 영상에서 시점을 고른 뒤 수정하기/선택 완료로 확정합니다. 영상 프레임 시간이 원본 분석과 일치하는지 검증한 파일만 새 시점을 받으며, 환자 시각·영상 ID를 저장하고 서버가 가장 가까운 유효 관측 각도를 연결합니다. 결측 구간은 각도를 만들지 않습니다. 통증 없었어요는 명시적 응답이며 무응답을 0점으로 바꾸지 않습니다. `GET /analyses/{id}/angle-at`와 기록/PDF/CSV도 동일한 연결을 사용합니다.
