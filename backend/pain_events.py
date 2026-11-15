@@ -38,26 +38,46 @@ def _unavailable(analysis_id: str | None, time_s: float, reason: str, **fields) 
             "reason": reason, "sampling_delta_s": None, **fields}
 
 
+def _angle_reference(analysis: dict | None) -> str:
+    """Choose measurement semantics from saved acquisition/result provenance."""
+    for field in ("result", "setup"):
+        value = (analysis or {}).get(field)
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                value = None
+        if isinstance(value, dict):
+            versions = value.get("versions")
+            if (value.get("movement_id") == "shoulder_external_rotation"
+                    or isinstance(versions, dict) and versions.get("metric") == "external-rotation-2d-v1"):
+                return "external_rotation_2d"
+    return "camera_vertical"
+
+
 def angle_at(data_dir: Path, analysis: dict | None, time_s: float) -> dict:
     """Find the nearest measured frame within 100ms, without filling missing data."""
     if not analysis:
         return _unavailable(None, time_s, "no_analysis")
     analysis_id = analysis["id"]
+    reference = _angle_reference(analysis)
+    def unavailable(reason: str, **fields) -> dict:
+        return _unavailable(analysis_id, time_s, reason, angle_reference=reference, **fields)
     if analysis.get("status") != "completed":
-        return _unavailable(analysis_id, time_s, "analysis_failed" if analysis.get("status") == "failed" else "analysis_pending")
+        return unavailable("analysis_failed" if analysis.get("status") == "failed" else "analysis_pending")
     directory = (Path(data_dir) / "analyses").resolve()
     path = (directory / analysis_id / "frames.csv").resolve()
     if not path.is_relative_to(directory):
-        return _unavailable(analysis_id, time_s, "frame_data_unavailable")
+        return unavailable("frame_data_unavailable")
     nearest = None
     distance = math.inf
     try:
         if path.stat().st_size > MAX_FRAME_FILE_BYTES:
-            return _unavailable(analysis_id, time_s, "frame_data_too_large")
+            return unavailable("frame_data_too_large")
         with path.open(encoding="utf-8-sig", newline="") as handle:
             for index, row in enumerate(csv.DictReader(handle)):
                 if index >= MAX_FRAME_ROWS:
-                    return _unavailable(analysis_id, time_s, "frame_data_too_large")
+                    return unavailable("frame_data_too_large")
                 timestamp = _finite(row.get("time_s"))
                 if timestamp is None or not 0 <= timestamp <= 60:
                     continue
@@ -65,18 +85,20 @@ def angle_at(data_dir: Path, analysis: dict | None, time_s: float) -> dict:
                 if delta < distance:
                     nearest, distance = row, delta
     except (OSError, UnicodeError, csv.Error):
-        return _unavailable(analysis_id, time_s, "frame_data_unavailable")
+        return unavailable("frame_data_unavailable")
     if nearest is None:
-        return _unavailable(analysis_id, time_s, "frame_data_unavailable")
+        return unavailable("frame_data_unavailable")
     frame_time = float(nearest["time_s"])
     sampling = {"frame_time_s": frame_time, "sampling_delta_s": distance}
     if distance > MAX_FRAME_OFFSET_SECONDS + 1e-9:
-        return _unavailable(analysis_id, time_s, "no_nearby_frame", **sampling)
-    angle = _finite(nearest.get("arm_elevation_deg_raw"))
-    reasons = (nearest.get("arm_elevation_deg_reasons") or "").strip()
-    if angle is None or not 0 <= angle <= 180 or reasons:
-        return _unavailable(analysis_id, time_s, "landmark_unreliable_or_missing", **sampling)
-    return {**_unavailable(analysis_id, time_s, "", **sampling),
+        return unavailable("no_nearby_frame", **sampling)
+    metric = "external_rotation_deg" if reference == "external_rotation_2d" else "arm_elevation_deg"
+    angle = _finite(nearest.get(f"{metric}_raw"))
+    reasons = (nearest.get(f"{metric}_reasons") or "").strip()
+    lower, upper = (-90, 90) if reference == "external_rotation_2d" else (0, 180)
+    if angle is None or not lower <= angle <= upper or reasons:
+        return unavailable("landmark_unreliable_or_missing", **sampling)
+    return {**unavailable("", **sampling),
             "status": "available", "angle_deg": angle, "reason": None}
 
 
@@ -103,13 +125,16 @@ def session_pain_onset(connection, session: dict) -> dict | None:
     if event is None:
         return None
     analysis = session.get("analysis")
+    reference = _angle_reference(analysis or {"setup": session.get("setup")})
     if event["video_id"] != session.get("video_id"):
-        return _unavailable(analysis.get("id") if analysis else None, event["time_s"], "video_mismatch")
+        return _unavailable(analysis.get("id") if analysis else None, event["time_s"], "video_mismatch", angle_reference=reference)
     if not (session.get("video") or {}).get("pain_timeline_verified", False):
-        return _unavailable(analysis.get("id") if analysis else None, event["time_s"], "video_timeline_unverified")
+        return _unavailable(analysis.get("id") if analysis else None, event["time_s"], "video_timeline_unverified", angle_reference=reference)
     filename = next((row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not filename:
-        return _unavailable(analysis.get("id") if analysis else None, event["time_s"], "frame_data_unavailable")
+        return _unavailable(analysis.get("id") if analysis else None, event["time_s"], "frame_data_unavailable", angle_reference=reference)
+    if not analysis:
+        return _unavailable(None, event["time_s"], "no_analysis", angle_reference=reference)
     return angle_at(Path(filename).parent, analysis, event["time_s"])
 
 
@@ -119,7 +144,7 @@ def analysis_angle_at(request: Request, analysis_id: str,
                       member: CurrentMember = Depends(current_member)):
     # A sync route runs in the API thread pool; CSV I/O never blocks its event loop.
     with db.reader(request.app.state.data_dir) as connection:
-        analysis = connection.execute("""SELECT a.id,a.status,v.metadata FROM analyses a JOIN videos v ON a.video_id=v.id
+        analysis = connection.execute("""SELECT a.id,a.status,a.setup,a.result,v.metadata FROM analyses a JOIN videos v ON a.video_id=v.id
             WHERE a.id=? AND v.owner_user_id=?""", (analysis_id, member.id)).fetchone()
         if analysis is None:
             raise HTTPException(404, "요청한 분석을 찾을 수 없습니다.")
@@ -127,7 +152,7 @@ def analysis_angle_at(request: Request, analysis_id: str,
         duration = _finite(metadata.get("duration_seconds"))
         if duration is None or time_s > duration + 1e-6:
             raise HTTPException(422, "선택한 시점이 영상 길이를 벗어났습니다.")
-        value = {"id": analysis["id"], "status": analysis["status"]}
+        value = {"id": analysis["id"], "status": analysis["status"], "setup": analysis["setup"], "result": analysis["result"]}
         if not metadata.get("pain_timeline_verified", False):
-            return _unavailable(analysis_id, time_s, "video_timeline_unverified")
+            return _unavailable(analysis_id, time_s, "video_timeline_unverified", angle_reference=_angle_reference(value))
     return angle_at(request.app.state.data_dir, value, time_s)

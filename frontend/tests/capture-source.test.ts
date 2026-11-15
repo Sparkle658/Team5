@@ -44,3 +44,23 @@ test('reanalysis keeps measured recording conditions; gallery files carry none',
   assert.equal(picked.level_confirmed, false);
   assert.equal(picked.side_view_confirmed, false);
 });
+
+test('external rotation camera provenance cannot be inherited by a library file or manufactured by reanalysis', () => {
+  const prepared = setupForCamera({ ...original, movement_id: 'shoulder_external_rotation', reference_mode: 'aruco_pair' });
+  assert.equal(prepared.capture_protocol, undefined);
+  assert.equal(prepared.reference_mode, 'none');
+  assert.equal(prepared.camera_facing, 'front');
+  assert.equal(prepared.video_mirrored, false);
+  assert.equal(prepared.external_rotation_setup_confirmed, false);
+  const recorded = { ...prepared, external_rotation_setup_confirmed: true };
+  const picked = setupForLibrary(recorded);
+  for (const key of ['camera_facing', 'video_mirrored', 'external_rotation_setup_confirmed'] as const) {
+    assert.equal(picked[key], undefined);
+    assert.equal(setupForReanalysis(recorded, picked)[key], undefined);
+    assert.equal(setupForReanalysis(picked, recorded)[key], recorded[key]);
+  }
+  const flexion = setupForCamera({ ...recorded, movement_id: 'shoulder_flexion' });
+  assert.equal(flexion.camera_facing, undefined);
+  assert.equal(flexion.external_rotation_setup_confirmed, undefined);
+  assert.equal(baselineLabel('upper-body-front-external-rotation-v1'), '외회전 시작 자세');
+});

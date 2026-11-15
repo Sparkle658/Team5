@@ -256,3 +256,14 @@ def test_directional_mode_is_opt_in_and_reports_a_single_action(client, jpeg):
     assert body["model_version"] == before["model_version"]
     # Directional policy is per request, never persistent across captures/users.
     assert post_image(client, jpeg, stage="comfortable").json()["guidance_code"] == "ready"
+
+
+@pytest.mark.parametrize('stage', ['external_rotation', 'front_abduction'])
+def test_front_stage_uses_both_arms_not_side_flexion_approval(client, jpeg, stage):
+    # Existing fake estimator exposes only one side; flexion readiness must not leak.
+    response = post_image(client, jpeg, stage=stage, guidance_mode='directional')
+    assert response.status_code == 200
+    body = response.json()
+    assert body['stage'] == stage
+    assert body['framing_version'] == 'front-framing-v1'
+    assert body['guidance_code'] == 'landmarks_uncertain'

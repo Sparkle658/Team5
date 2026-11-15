@@ -21,7 +21,7 @@ type Props = {
 };
 
 /** Patient recall and server angle estimates remain separate records. */
-export function PainOnsetReview({ uri, videoId, onset, timelineVerified = false, onChange, painFree = false, onResponse, disabled = false }: Props) {
+export function PainOnsetReview({ uri, videoId, onset, observation, timelineVerified = false, onChange, painFree = false, onResponse, disabled = false }: Props) {
   const { scopeKey } = useAuth();
   // A new account must rebuild the Authorization header even when the URI is identical.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,6 +79,7 @@ export function PainOnsetReview({ uri, videoId, onset, timelineVerified = false,
     {onChange && mode === 'edit' && <Button title="통증 시작 시점 저장" onPress={mark} disabled={disabled || !videoId || !timelineVerified || !!error || duration <= 0} />}
     {onChange && videoId && !timelineVerified && <Text style={styles.error}>영상 시간 확인에 실패했어요. 같은 파일을 다시 업로드해 주세요.</Text>}
     {selected && <>
+      <Text style={styles.text}>선택한 시점 {selected.time_s.toFixed(2)}초{!onChange && observation?.angle_reference === 'external_rotation_2d' ? ` · 외회전 추정각 ${observation.status === 'available' && observation.angle_deg != null ? `${observation.angle_deg.toFixed(1)}°` : '측정 불가'}` : ''}</Text>
       {onChange && mode === 'review' && <View style={styles.row}>
         <View style={styles.action}><Button title="수정하기" secondary onPress={edit} disabled={disabled} /></View>
         <View style={styles.action}><Button title="선택 완료" onPress={() => { player.pause(); setMode('done'); }} disabled={disabled} /></View>

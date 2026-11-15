@@ -7,13 +7,19 @@ from backend.schemas import AnalysisResultResponse, CaptureSetup, MetricResult, 
 from backend.settings import movement_catalog
 
 
-def test_disabled_movements_keep_optional_fields_absent():
+def test_catalog_contains_enabled_movements_without_unsupported_placeholders():
     source = movement_catalog()
     output = MovementCatalogResponse.model_validate(source).model_dump(exclude_unset=True)
     assert output == source
-    disabled = next(item for item in output["movements"] if not item["enabled"])
-    assert "instructions" not in disabled
-    assert "description" not in disabled
+    assert all(item["enabled"] for item in output["movements"])
+    assert {item["id"] for item in output["movements"]} == {
+        "shoulder_flexion", "shoulder_abduction", "shoulder_external_rotation",
+    }
+    # Optional metadata remains optional for future/old catalog responses.
+    minimal = MovementCatalogResponse.model_validate({**source, "movements": [
+        {"id": "shoulder_flexion", "name": "팔 앞으로 들기", "enabled": True},
+    ]}).model_dump(exclude_unset=True)
+    assert "instructions" not in minimal["movements"][0]
 
 
 def test_video_response_rejects_storage_paths_and_keeps_optional_fields_absent():

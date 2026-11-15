@@ -32,6 +32,7 @@ METRICS = {
     "arm_elevation_deg": "팔 거상각 · 화면 수직 기준",
     "elbow_angle_deg": "팔꿈치 각도",
     "shoulder_rise_ratio": "어깨 상승 · 기준 표식 간격 대비",
+    "external_rotation_deg": "능동 외회전 추정각 · 완료 반복 최대각의 평균",
 }
 QUALITY_LABELS = {
     "available": "분석 가능",
@@ -47,6 +48,9 @@ STATUS_LABELS = {
 PAIN_PHASE_LABELS = {
     "raising": "팔을 올릴 때", "top": "가장 높이 들었을 때", "lowering": "팔을 내릴 때",
     "after_movement": "동작을 마친 뒤", "none": "통증 없음",
+}
+EXTERNAL_ROTATION_PAIN_PHASE_LABELS = {
+    **PAIN_PHASE_LABELS, "raising": "바깥으로 돌릴 때", "top": "가장 바깥 지점에서", "lowering": "시작 위치로 돌아올 때",
 }
 PAIN_DURATION_LABELS = {
     "none": "동작 후 통증 없음", "under_1_min": "1분 미만", "1_to_10_min": "1–10분",
@@ -108,6 +112,19 @@ QUALITY_REASON_LABELS = {
     "tracking_gap_at_least_0.5_seconds": "반복 중 관절 검출이 0.5초 이상 끊김",
     "movement_shorter_than_0.5_seconds": "동작이 0.5초보다 짧음",
     "incomplete_repetition": "해당 프로토콜의 한 반복을 마치기 전에 영상이 종료됨",
+    "not_applicable_to_external_rotation": "외회전 동작에 적용하지 않는 지표",
+    "external_rotation_geometry_too_small": "아래팔 또는 위팔의 영상 길이가 너무 짧아 계산 불가",
+    "external_rotation_projection_out_of_domain": "아래팔 투영 길이비가 계산 가능한 범위를 벗어남",
+    "external_rotation_forearm_not_horizontal": "검사 측 아래팔이 화면에서 수평을 유지하지 않음",
+    "external_rotation_reference_arm_not_hanging": "반대 팔이 아래로 내려진 기준 자세를 유지하지 않음",
+    "external_rotation_upperarm_not_at_side": "검사 측 위팔이 몸통 옆의 기준 자세를 벗어남",
+    "external_rotation_shoulders_or_camera_tilted": "양어깨 또는 카메라의 기울기가 허용 범위를 벗어남",
+    "external_rotation_front_view_not_established": "정면 배치를 확인할 영상 기하 조건이 부족함",
+    "external_rotation_tracking_gap": "외회전 반복 중 영상·관절 추적이 끊김",
+    "external_rotation_invalid_frame_in_attempt": "외회전 반복 중 측정 불가 프레임이 있어 반복에서 제외함",
+    "external_rotation_return_not_observed": "시작 위치로 복귀하기 전에 동작 또는 영상이 끝남",
+    "external_rotation_no_completed_repetitions": "완료된 유효 외회전 반복이 없음",
+    "external_rotation_fewer_than_three_repetitions": "완료된 유효 외회전 반복이 3회 미만임",
 }
 SETUP_LABELS = {
     "side": "측정 팔",
@@ -126,6 +143,11 @@ SETUP_LABELS = {
 DEVICE_LABELS = {
     "device_roll_deg": "휴대폰 기울기(°)",
     "device_roll_range_deg": "촬영 중 흔들림(°)",
+}
+EXTERNAL_ROTATION_SETUP_LABELS = {
+    "camera_facing": "카메라 방향",
+    "video_mirrored": "저장 영상 좌우 반전",
+    "external_rotation_setup_confirmed": "외회전 시작 자세 확인 (사용자 보고)",
 }
 COMPARISON_SETUP_FIELDS = (
     *SETUP_LABELS,
@@ -151,7 +173,20 @@ def _result(session: dict[str, Any]) -> dict[str, Any]:
     return _dict(_dict(session.get("analysis")).get("result"))
 
 
+def _is_external_rotation(session: dict[str, Any]) -> bool:
+    result = _result(session)
+    return (session.get("movement_id") == "shoulder_external_rotation"
+            or result.get("movement_id") == "shoulder_external_rotation"
+            or _dict(result.get("versions")).get("metric") == "external-rotation-2d-v1")
+
+
+def _display_metrics(session: dict[str, Any]) -> tuple[str, ...]:
+    return ("external_rotation_deg",) if _is_external_rotation(session) else tuple(name for name in METRICS if name != "external_rotation_deg")
+
+
 def _baseline_description(session: dict[str, Any]) -> str:
+    if _is_external_rotation(session):
+        return "시작 자세: 서서 위팔을 몸통 옆에 붙이고 팔꿈치를 굽힌 상태. 시작값은 관찰값이며 임의로 0°로 보정하지 않습니다. 한 반복은 바깥으로 돌리기 → 시작 위치로 복귀입니다."
     protocol = _dict(_result(session).get("versions")).get("protocol") or session.get("protocol_version") or _dict(session.get("setup")).get("capture_protocol")
     if protocol == COMFORT_FLEXION_PROTOCOL:
         return "기준 자세: 녹화 시작의 편안한 자세. 정지 구간이 부족하거나 반복을 끝내지 못해도 관찰된 움직임을 보존합니다. 각도 목표·통과 기준 없이 편안하게 수행한 범위를 기록하며 실제 최대 가동범위를 확정하지 않습니다."
@@ -166,7 +201,8 @@ def _pain_onset_description(session: dict[str, Any]) -> str:
         return "통증 시작 시점: 미입력"
     evidence = _dict(session.get("pain_onset_observation"))
     angle = _number(evidence.get("angle_deg")) if evidence.get("status") == "available" else None
-    measurement = f"추정 팔 각도 {_decimal(angle)} (화면 수직 기준)" if angle is not None else "해당 시점의 각도 측정 불가"
+    reference = "외회전 2D 추정" if evidence.get("angle_reference") == "external_rotation_2d" else "화면 수직 기준"
+    measurement = f"추정 팔 각도 {_decimal(angle)} ({reference})" if angle is not None else "해당 시점의 각도 측정 불가"
     frame = _number(evidence.get("frame_time_s"))
     frame_text = f" · 대응 영상 프레임 {_decimal(frame, '초')}" if angle is not None and frame is not None else ""
     return (f"통증 시작 시점: 영상 {_decimal(event.get('time_s'), '초')} · {measurement}{frame_text}. "
@@ -194,6 +230,8 @@ def comparison_key(session: dict[str, Any]) -> str:
     setup = _dict(session.get("setup"))
     conditions = {name: setup.get(name) for name in COMPARISON_SETUP_FIELDS}
     conditions["reference_mode"] = setup.get("reference_mode", "none")
+    if _is_external_rotation(session):
+        conditions.update({name: setup.get(name) for name in EXTERNAL_ROTATION_SETUP_LABELS})
     for name in ("lens_height_cm", "distance_cm"):
         conditions[name] = _number(conditions[name])
     payload = {
@@ -246,12 +284,13 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
     columns = [
         "session_id", "participant_id", "captured_at", "movement_id",
         "video_id", "original_filename", "analysis_id", "analysis_status", "analysis_error",
-        "comparison_key", *SETUP_LABELS, *DEVICE_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
+        "comparison_key", *SETUP_LABELS, *DEVICE_LABELS, *EXTERNAL_ROTATION_SETUP_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
         "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain", "arm_tingling", "situations",
         "treatments", "exercise", "notes", "versions", "processing_seconds",
         "repetition_reference", "dynamics", "marker_baseline", "capture_protocol", "protocol_version", "baseline_reference",
-        "pain_onset_observation", "pain_onset_time_s", "pain_onset_angle_deg", "pain_onset_frame_time_s", "pain_onset_angle_status",
+        "pain_onset_observation", "pain_onset_time_s", "pain_onset_angle_deg", "pain_onset_frame_time_s", "pain_onset_angle_status", "pain_onset_angle_reference",
         "observed_motion", "movement_attempts", "observed_max_angle_deg", "observed_max_time_s", "observed_completed_count", "observed_partial_count",
+        "repetitions", "research_reference",
     ]
     metric_fields = (
         "value", "baseline", "change", "unit", "reference", "status", "valid_duration_ratio",
@@ -281,7 +320,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "analysis_status": analysis.get("status"),
             "analysis_error": analysis.get("error"),
             "comparison_key": comparison_key(session),
-            **{name: setup.get(name) for name in (*SETUP_LABELS, *DEVICE_LABELS)},
+            **{name: setup.get(name) for name in (*SETUP_LABELS, *DEVICE_LABELS, *EXTERNAL_ROTATION_SETUP_LABELS)},
             "capture_notes": setup.get("notes"),
             **{name: symptoms.get(name) for name in (
                 "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS, "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain",
@@ -300,12 +339,15 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "pain_onset_angle_deg": evidence.get("angle_deg") if evidence.get("status") == "available" else None,
             "pain_onset_frame_time_s": evidence.get("frame_time_s"),
             "pain_onset_angle_status": evidence.get("status"),
+            "pain_onset_angle_reference": evidence.get("angle_reference"),
             "observed_motion": result.get("observed_motion"),
             "movement_attempts": result.get("attempts"),
             "observed_max_angle_deg": observed.get("max_angle_deg"),
             "observed_max_time_s": observed.get("max_time_s"),
             "observed_completed_count": observed.get("completed_count"),
             "observed_partial_count": observed.get("partial_count"),
+            "repetitions": result.get("repetitions"),
+            "research_reference": result.get("research_reference"),
         }
         for name in METRICS:
             metric = _metric(session, name)
@@ -416,6 +458,11 @@ def _representative_image(data_dir: Path, session: dict[str, Any]) -> tuple[Path
         path = _artifact_path(data_dir, "analyses", analysis_id, "representative.jpg")
         if path is not None:
             peak_frame = _result(session).get("representative_peak_frame")
+            if _is_external_rotation(session):
+                if peak_frame is not None:
+                    source = "완료 외회전 반복의 최고점" if _result(session).get("representative_is_completed_rep_peak") else "관찰된 외회전 최고점 · 완료 반복 없음"
+                    return path, f"분석 대표 프레임 · {source} (프레임 {peak_frame})"
+                return path, "분석 대표 프레임 · 관찰 프레임이며 유효 완료 반복의 최고점으로 확정하지 못했습니다."
             if _dict(_result(session).get("versions")).get("metric") == COMFORT_METRIC_VERSION:
                 caption = (
                     f"분석 대표 프레임 · 전체 영상에서 관찰된 팔 최대각 시점 (프레임 {peak_frame}, 부분 동작 포함)"
@@ -431,7 +478,8 @@ def _representative_image(data_dir: Path, session: dict[str, Any]) -> tuple[Path
             return path, caption
     return (
         _artifact_path(data_dir, "videos", session.get("video_id"), "thumbnail.jpg"),
-        "영상 시작 대표 프레임 · 팔 최대 거상 시점을 나타내는 이미지는 아닙니다.",
+        ("영상 시작 대표 프레임 · 외회전 최고점을 나타내는 이미지는 아닙니다." if _is_external_rotation(session)
+         else "영상 시작 대표 프레임 · 팔 최대 거상 시점을 나타내는 이미지는 아닙니다."),
     )
 
 
@@ -567,7 +615,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         _paragraph(f"기록 {len(sessions)}개 · 생성 {datetime.now(ZoneInfo('Asia/Seoul')):%Y-%m-%d %H:%M} (한국 시간)", base),
         _paragraph(
             "이 보고서는 영상에서 관찰한 움직임과 사용자가 입력한 증상을 함께 제공합니다. "
-            "지표는 측면 영상에 투영된 2차원 값입니다. 표식축은 피부·옷 표면의 기준이며 해부학적 흉곽축이 아닙니다. "
+            "지표는 각 동작의 촬영 방향과 계산법에 따른 2차원 관찰·추정값입니다. 표식축은 피부·옷 표면의 기준이며 해부학적 흉곽축이 아닙니다. "
             "화면 수직 기준 팔 각도에는 몸통 기울기가 포함됩니다. 몸통 기울기는 흉추 후만각이 아니며, "
             "머리–몸통 상대 기울기는 CVA 또는 해부학적 경추 각도가 아닙니다. "
             "각도만으로 질환, 통증의 원인, 발생 확률 또는 치료 효과를 판정하지 않습니다.", base,
@@ -589,7 +637,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         story.extend([
             _paragraph(f"비교 그룹 {index} · 참여자 {_text(sample.get('participant_id'))}", heading),
             _paragraph(
-                f"동작: {'팔 앞으로 들기' if sample.get('movement_id') == 'shoulder_flexion' else _text(sample.get('movement_id'))} · "
+                f"동작: {dict(shoulder_flexion='팔 앞으로 들기', shoulder_abduction='팔 옆으로 들기', shoulder_external_rotation='팔 바깥으로 돌리기').get(sample.get('movement_id'), _text(sample.get('movement_id')))} · "
                 f"측정 팔: {'왼쪽' if setup.get('side') == 'left' else '오른쪽' if setup.get('side') == 'right' else '미입력'} · "
                 f"기록 {len(records)}개 · 그룹 {key[:10]}", base,
             ),
@@ -598,7 +646,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
                 "미입력 조건은 동일한 실제 촬영 환경을 보증하지 않습니다. 누락값에서는 선이 끊어집니다.", small,
             ),
         ])
-        for name in (*METRICS, "pain_during"):
+        for name in (*_display_metrics(sample), "pain_during"):
             if name != "pain_during" and not any(name in _dict(_result(record).get("metrics")) for record in records):
                 continue
             story.append(_chart(records, name, document.width, font))
@@ -621,7 +669,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         if analysis.get("error"):
             story.append(_paragraph(f"분석 실패 사유: {_text(analysis['error'])}", base))
         table_data = [[_paragraph(label, cell) for label in ("지표", "대표값", "시작값", "시작 대비", "품질")]]
-        for name, label in METRICS.items():
+        for name in _display_metrics(session):
             metric = _metric(session, name)
             if not metric:
                 continue
@@ -643,7 +691,16 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         story.append(_paragraph(_baseline_description(session), small))
         version = _dict(result.get("versions")).get("metric")
         upper_body = version in ("upper-body-2d-v2", RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION)
-        if version == COMFORT_METRIC_VERSION:
+        if _is_external_rotation(session):
+            story.append(_paragraph("능동 외회전 대표값은 완료된 유효 반복별 최대각의 산술평균입니다. 정면 영상의 아래팔 투영 길이비를 이용한 추정이며, 팔꿈치의 실제 90° 굽힘과 깊이는 이 영상만으로 확인하지 못합니다. 부분 동작은 완료 반복 평균에 넣지 않습니다.", small))
+            observed = _dict(result.get("observed_motion"))
+            if observed:
+                story.append(_paragraph(f"관찰 최대 외회전각 {_decimal(observed.get('max_angle_deg'))} · 완료 동작 {_text(observed.get('completed_count'))}회 · 부분 동작 {_text(observed.get('partial_count'))}회 · 제외 동작 {_text(observed.get('excluded_count'))}회", base))
+            reference = _dict(result.get("research_reference"))
+            if reference:
+                comparison = {"below": "미만", "at_or_above": "이상", "unavailable": "비교 불가"}.get(reference.get("threshold_comparison"), "비교 불가")
+                story.append(_paragraph(f"오십견 연구 참고 기준 {_decimal(reference.get('threshold_deg'))}: {comparison}. 스마트폰 측정·진단 성능 검증 전의 문헌 기준 비교이며 질환 판정이 아닙니다. 근거 DOI: {_text(reference.get('doi'))}", small))
+        elif version == COMFORT_METRIC_VERSION:
             story.append(_paragraph("편안한 범위 프로토콜의 팔 거상각 대표값은 완료 여부와 무관하게 전체 영상에서 관찰된 최대각입니다. 완료 반복과 부분 동작을 구분하고, 원인이 통증인지는 사용자 보고로 남깁니다. —는 측정값 또는 기준 자세가 없음을 뜻합니다.", small))
             observed = _dict(result.get("observed_motion"))
             if observed:
@@ -667,7 +724,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
             ))
         if version in (RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION):
             story.append(_paragraph("반복 경계·각도·속도를 원시 관절 좌표에서 계산합니다. 관절 추정의 흔들림이 최대각과 속력에 영향을 줄 수 있으며 실제 촬영 자료를 이용한 오차 검증이 필요합니다.", small))
-        for name, label in METRICS.items():
+        for name in _display_metrics(session):
             quality = _dict(_metric(session, name).get("quality"))
             if not quality:
                 continue
@@ -682,7 +739,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
             ))
         dynamics = _dict(result.get("dynamics"))
         if dynamics:
-            story.append(_paragraph("움직임 시간 · 화면 수직 기준 팔 각도", heading))
+            story.append(_paragraph("움직임 시간 · 능동 외회전 추정각" if _is_external_rotation(session) else "움직임 시간 · 화면 수직 기준 팔 각도", heading))
             phase_labels = {"ascent": "상승", "descent": "하강", "ascent_0_60": "상승 0–60°",
                             "ascent_60_120": "상승 60–120°", "descent_60_120": "하강 120–60°", "descent_0_60": "하강 60–0°"}
             for repetition in dynamics.get("repetitions", []):
@@ -715,7 +772,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
                           + (" · 정도 미입력" if symptoms["shoulder_pain"] is True and symptoms.get("pain_after") is None else ""), base)]
               if "shoulder_pain" in symptoms else []),
             _paragraph(_pain_onset_description(session), base),
-            _paragraph("통증 발생 단계: " + (", ".join(PAIN_PHASE_LABELS.get(phase, phase) for phase in symptoms.get("pain_phases", [])) or "미입력"), base),
+            _paragraph("통증 발생 단계: " + (", ".join((EXTERNAL_ROTATION_PAIN_PHASE_LABELS if _is_external_rotation(session) else PAIN_PHASE_LABELS).get(phase, phase) for phase in symptoms.get("pain_phases", [])) or "미입력"), base),
             _paragraph(f"동작 후 통증 지속: {PAIN_DURATION_LABELS.get(symptoms.get('pain_after_duration'), '미입력')}", base),
             _paragraph(
                 f"동작 수행 (사용자 보고): {COMPLETION_LABELS.get(symptoms.get('completion_status'), '미입력')} · "
@@ -731,10 +788,17 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         ])
         direction_labels = {"left": "왼쪽", "right": "오른쪽"}
         conditions = []
-        for key, label in {**SETUP_LABELS, **DEVICE_LABELS}.items():
+        setup_labels = {**SETUP_LABELS, **DEVICE_LABELS}
+        if _is_external_rotation(session):
+            setup_labels.update(EXTERNAL_ROTATION_SETUP_LABELS)
+            setup_labels["side_view_confirmed"] = "정면 배치 확인 (사용자 보고)"
+            setup_labels.pop("facing_direction", None)
+        for key, label in setup_labels.items():
             value = setup.get(key)
             if key in ("side", "facing_direction"):
                 value = direction_labels.get(value, value)
+            elif key == "camera_facing":
+                value = {"front": "전면", "back": "후면"}.get(value, value)
             conditions.append(f"{label}: {_text(value)}")
         story.append(_paragraph("촬영 조건 — " + " · ".join(conditions), small))
         story.append(_paragraph(f"촬영 메모: {_text(setup.get('notes'))}", small))

@@ -48,3 +48,9 @@ test('tilt warning takes precedence over shake', () => {
   assert.match(deviceWarning({ device_roll_deg: 1, device_roll_range_deg: 2.5 })!, /움직였어요/);
   assert.equal(deviceWarning({ device_roll_deg: 1, device_roll_range_deg: 1 }), null);
 });
+
+test('external rotation warning does not equate phone roll with angular error', () => {
+  const warning = deviceWarning({ movement_id: 'shoulder_external_rotation', device_roll_deg: 3.2 });
+  assert.match(warning!, /외회전/);
+  assert.doesNotMatch(warning!, /그만큼/);
+});

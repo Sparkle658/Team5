@@ -25,10 +25,9 @@ Run lint and typecheck before declaring any task done.
 
 ## Navigation & Routing
 
-- Preserve the current `index.js → App.js → src/motion-monitor.js` entry and navigation for visual/token work. Do not activate unused Router pages or replace tab icons as part of a design change.
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+- The active entry is `index.js → App.js → src/motion-monitor.js`.
+- Keep navigation in the existing MotionMonitor flow. The unused `src/app` Router tree and `src/pages` copies have been removed; do not recreate parallel screens.
+- All movements use `components/GuidedCaptureRecorder.tsx` through `CameraRecorder.tsx`. Add movement-specific framing and cues there rather than another camera screen.
 
 ## Building with EAS
 

@@ -36,7 +36,7 @@ export type DeviceCapture = {
   tripod_used: boolean;
 };
 
-type DeviceFields = { device_roll_deg?: number | null; device_roll_range_deg?: number | null };
+type DeviceFields = { device_roll_deg?: number | null; device_roll_range_deg?: number | null; movement_id?: string };
 
 /** One-line sensor summary for a record; null when the video came without sensor data. */
 export function deviceSummary(setup: DeviceFields): string | null {
@@ -48,7 +48,9 @@ export function deviceSummary(setup: DeviceFields): string | null {
 export function deviceWarning(setup: DeviceFields): string | null {
   const roll = setup.device_roll_deg;
   const range = setup.device_roll_range_deg;
-  if (roll != null && roll > LEVEL_TOLERANCE_DEG) return `휴대폰이 약 ${roll.toFixed(1)}° 기울어 있었어요. 팔 각도에 그만큼 오차가 생길 수 있어요.`;
+  if (roll != null && roll > LEVEL_TOLERANCE_DEG) return setup.movement_id === 'shoulder_external_rotation'
+    ? `휴대폰이 약 ${roll.toFixed(1)}° 기울어 있었어요. 외회전 추정각에 영향을 줄 수 있어요.`
+    : `휴대폰이 약 ${roll.toFixed(1)}° 기울어 있었어요. 팔 각도에 그만큼 오차가 생길 수 있어요.`;
   if (range != null && range > STABLE_RANGE_DEG) return `촬영 중 휴대폰이 ${range.toFixed(1)}° 움직였어요. 삼각대 등으로 고정하면 더 정확해요.`;
   return null;
 }

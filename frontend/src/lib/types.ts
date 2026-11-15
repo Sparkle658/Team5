@@ -1,7 +1,7 @@
 export type Side = 'left' | 'right';
 export type ReferenceMode = 'none' | 'aruco_pair';
-export type MovementId = 'shoulder_flexion' | 'shoulder_abduction';
-export type Setup = { capture_protocol?: 'upper-body-side-raised-v1' | 'upper-body-side-comfort-v1' | null; movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; device_roll_deg?: number | null; device_roll_range_deg?: number | null; lighting: string; clothing: string; notes: string };
+export type MovementId = 'shoulder_flexion' | 'shoulder_abduction' | 'shoulder_external_rotation';
+export type Setup = { capture_protocol?: 'upper-body-side-raised-v1' | 'upper-body-side-comfort-v1' | 'upper-body-front-external-rotation-v1' | null; movement_id?: MovementId; side: Side; facing_direction: Side; reference_mode?: ReferenceMode; camera_facing?: 'front' | 'back' | null; video_mirrored?: boolean | null; external_rotation_setup_confirmed?: boolean; lens_height_cm: number | null; distance_cm: number | null; tripod_used: boolean; side_view_confirmed: boolean; level_confirmed: boolean; device_roll_deg?: number | null; device_roll_range_deg?: number | null; lighting: string; clothing: string; notes: string };
 export type BeforePainSource = 'before_recording' | 'recalled';
 export type AfterPainSource = 'after_recording' | 'recalled';
 export type PainPhase = 'raising' | 'top' | 'lowering' | 'after_movement' | 'none';
@@ -10,7 +10,7 @@ export type CompletionStatus = 'completed' | 'stopped';
 export type StopReason = 'pain' | 'tingling' | 'weakness' | 'fatigue' | 'technical' | 'other';
 export type PreRecordingPain = { present?: boolean | null; pain: number | null; recordedAt: string | null };
 export type PainOnset = { video_id: string; time_s: number; source: 'video_review'; reported_at: string };
-export type AngleObservation = { analysis_id: string | null; time_s: number; frame_time_s: number | null; angle_deg: number | null; angle_reference: 'camera_vertical'; status: 'available' | 'unavailable'; reason: string | null; sampling_delta_s: number | null };
+export type AngleObservation = { analysis_id: string | null; time_s: number; frame_time_s: number | null; angle_deg: number | null; angle_reference: 'camera_vertical' | 'external_rotation_2d'; status: 'available' | 'unavailable'; reason: string | null; sampling_delta_s: number | null };
 export type Symptoms = {
   shoulder_pain?: boolean | null;
   shoulder_pain_before?: boolean | null;
@@ -46,7 +46,10 @@ export type MotionRepetition = { rep_no: number; ascent: MotionPhase; descent: M
 export type MotionDynamics = { reference: string; series: string; velocity_unit: string; time_unit: string; repetitions: MotionRepetition[]; interpretation: string };
 export type MotionAttempt = { attempt_no: number; status: 'completed' | 'partial'; reason: string | null; start_time_s: number; end_time_s: number; peak_time_s: number; peak_angle_deg: number; excursion_deg: number; ascent: MotionPhase; descent: MotionPhase };
 export type ObservedMotion = { max_angle_deg: number | null; max_time_s: number | null; min_angle_deg: number | null; excursion_deg: number | null; tracked_ratio: number; status: 'available' | 'caution' | 'unavailable'; reasons: string[]; reference: string; scope: string; completed_count: number; partial_count: number };
-export type Analysis = { id: string; video_id: string; status: 'queued' | 'processing' | 'completed' | 'failed'; progress: number; error: string | null; result: { metrics: Record<string, Metric>; repetitions: unknown[]; versions: Record<string, string>; reference_mode?: ReferenceMode; repetition_reference?: string; dynamics?: MotionDynamics; observed_motion?: ObservedMotion; attempts?: MotionAttempt[] } | null };
+export type ExternalRotationObservedMotion = { max_angle_deg: number | null; tracked_ratio: number; completed_count: number; partial_count: number; excluded_count: number; reference: 'contralateral_forearm_projection' };
+export type ResearchReference = { threshold_deg: number; comparator: 'lt'; purpose: 'literature_candidate'; validation_status: 'unvalidated'; diagnostic_classification: null; threshold_comparison: 'below' | 'at_or_above' | 'unavailable'; doi: string };
+export type ExternalRotationAttempt = { attempt_no: number; status: 'completed' | 'excluded' | 'partial'; reason: string | null; start_time_s: number; end_time_s: number; peak_time_s: number | null; peak_angle_deg: number | null; baseline_angle_deg: number | null; excursion_deg: number | null };
+export type Analysis = { id: string; video_id: string; status: 'queued' | 'processing' | 'completed' | 'failed'; progress: number; error: string | null; result: { metrics: Record<string, Metric>; repetitions: unknown[]; versions: Record<string, string>; reference_mode?: ReferenceMode; repetition_reference?: string; dynamics?: MotionDynamics; observed_motion?: ObservedMotion | ExternalRotationObservedMotion; attempts?: (MotionAttempt | ExternalRotationAttempt)[]; research_reference?: ResearchReference } | null };
 export type SessionInput = { request_id: string; captured_at: string; movement_id: string; setup: Setup; video_id: string | null; analysis_id: string | null; symptoms: Symptoms };
 export type Session = Omit<SessionInput, 'request_id'> & { id: string; participant_id: string; analysis: Analysis | null; video: Video | null; analysis_history: Analysis[]; comparison_key: string; pain_onset_observation?: AngleObservation | null };
 export type Movements = { movements: { id: string; name: string; enabled: boolean; description?: string; instructions?: string[]; protocol_version?: string }[]; limits: { max_bytes: number; max_duration_seconds: number; extensions: string[] } };
@@ -54,7 +57,7 @@ export type Draft = { requestId: string; capturedAt: string; captureFileRequestI
 export type Member = { id: string; email: string; nickname: string };
 export type AuthResult = { user: Member; token: string; expires_at: string };
 
-export type CaptureCheckStage = 'down' | 'raised' | 'comfortable';
+export type CaptureCheckStage = 'down' | 'raised' | 'comfortable' | 'external_rotation' | 'front_abduction';
 export type CaptureFrameEdge = 'left' | 'right' | 'top' | 'bottom';
 export type CaptureFramingIssue = 'boundary_clearance' | 'frame_too_large' | 'off_center' | 'frame_too_small' | 'vertical_alignment';
 export type CaptureCheckResult = {

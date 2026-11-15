@@ -261,3 +261,39 @@ test('a native image completed after timeout is disposed and never accepted', as
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(disposed, ['late-cache.jpg']);
 });
+
+test('external rotation uses front framing and retains the two-confirmation requirement', async () => {
+  const stages: FramingStage[] = [];
+  const spoken: string[] = [];
+  const answers: FramingAnswer[] = [{ status: 'adjust', guidance_code: 'landmarks_uncertain' }, ready, ready];
+  await confirmFraming({ signal: new AbortController().signal, side: 'right', stage: 'external_rotation', ...clock(),
+    inspect: async stage => { stages.push(stage); return answers.shift()!; },
+    speak: async text => { spoken.push(text); },
+  });
+  assert.deepEqual(stages, ['external_rotation', 'external_rotation', 'external_rotation']);
+  assert.match(spoken[0], /정면/);
+  assert.match(spoken[1], /양쪽 어깨와 팔꿈치, 손목/);
+  assert.ok(spoken.every(text => !text.includes('옆으로 서서')));
+});
+
+test('external rotation records baseline first and guides exactly three outward-hold-return cycles', async () => {
+  const { guideExternalRotationRepetitions } = await import('../src/lib/guided-capture.ts');
+  const events: string[] = [];
+  await guideExternalRotationRepetitions({ signal: new AbortController().signal,
+    waitForRecordedBaseline: async () => { events.push('baseline'); },
+    speak: async text => { events.push(text); }, wait: async () => {},
+  });
+  assert.equal(events[0], 'baseline');
+  assert.equal(events.length, 10);
+  assert.equal(events.filter(text => text.includes('바깥으로')).length, 3);
+  assert.equal(events.filter(text => text.includes('돌아오세요')).length, 3);
+});
+
+test('abduction keeps five cycles in the shared recording flow', async () => {
+  const { guideAbductionRepetitions } = await import('../src/lib/guided-capture.ts');
+  const spoken: string[] = [];
+  await guideAbductionRepetitions({ signal: new AbortController().signal, waitForRecordedBaseline: async () => {},
+    speak: async text => { spoken.push(text); }, wait: async () => {},
+  });
+  assert.equal(spoken.filter(text => text.includes('올려')).length, 5);
+});

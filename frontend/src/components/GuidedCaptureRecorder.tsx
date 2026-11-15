@@ -14,12 +14,13 @@ import type { RecordingTimes } from './CameraRecorder';
 import type { DeviceCapture } from '../lib/device-level';
 import { ApiError, captureCheck } from '../lib/api';
 import { CAPTURE_PROTOCOL } from '../lib/capture-protocol';
-import { assertLive, confirmFraming, FRAMING_POLICY, guarded, guardedResource, guideFlexionRepetitions, portraitCrop, type FramingStage } from '../lib/guided-capture';
+import { assertLive, confirmFraming, FRAMING_POLICY, guarded, guardedResource, guideFlexionRepetitions, guideExternalRotationRepetitions, guideAbductionRepetitions, portraitCrop, type FramingStage } from '../lib/guided-capture';
 import { containFrame } from '../lib/recording-helpers';
 import { useDeviceLevel } from '../lib/useDeviceLevel';
 import { theme } from '../theme';
 
 type Props = {
+  movementId?: 'shoulder_flexion' | 'shoulder_external_rotation' | 'shoulder_abduction';
   side?: 'left' | 'right';
   onClose: () => void;
   onRecorded: (uri: string, interrupted?: boolean, times?: RecordingTimes) => void;
@@ -44,8 +45,11 @@ type CameraSession = { mode: 'picture' | 'video'; token: string };
 const SPEECH_ERROR = '음성 안내를 사용할 수 없어요. 휴대폰의 한국어 음성과 소리 설정을 확인한 뒤 다시 시도해 주세요.';
 const PREFLIGHT_TIMEOUT = '30초 동안 구도를 확인하지 못했어요. 휴대폰 위치와 조명을 확인한 뒤 다시 시도해 주세요.';
 
-/** Mounted only while the flexion modal is open: each opening starts at the guide. */
-export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecorded }: Props) {
+/** Shared guide, framing, cancellation and recording flow; each opening starts at the guide. */
+export default function GuidedCaptureRecorder({ side = 'right', movementId = 'shoulder_flexion', onClose, onRecorded }: Props) {
+  const externalRotation = movementId === 'shoulder_external_rotation';
+  const abduction = movementId === 'shoulder_abduction';
+  const frontView = externalRotation || abduction;
   const [permission, requestPermission] = useCameraPermissions();
   const [session, setSession] = useState<CameraSession | null>(null);
   const [recording, setRecording] = useState(false);
@@ -215,13 +219,15 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
         run.controller.abort(new Error(PREFLIGHT_TIMEOUT));
         void Speech.stop().catch(() => {});
       }, FRAMING_POLICY.timeoutMs);
-      await confirmFraming({ signal, side, inspect, speak });
+      await confirmFraming({ signal, side, inspect, speak, stage: externalRotation ? 'external_rotation' : abduction ? 'front_abduction' : 'comfortable' });
       clearTimeout(framingTimeout);
       framingTimeout = undefined;
       live();
       // All photo processing, upload and deletion have finished before remounting.
       await mountCamera('video');
-      await speak('준비됐어요. 팔을 편안하게 두세요. 촬영이 시작되면 3초 동안 정지합니다. 통증이 생기면 중단해 주세요.');
+      await speak(externalRotation
+        ? '준비됐어요. 검사할 팔꿈치를 옆구리에 붙이고 90도로 굽혀 주세요. 엄지는 위로, 반대 팔은 내려 주세요. 촬영이 시작되면 3초 동안 정지합니다. 통증이 생기면 중단해 주세요.'
+        : '준비됐어요. 팔을 편안하게 두세요. 촬영이 시작되면 3초 동안 정지합니다. 통증이 생기면 중단해 주세요.');
       live();
       if (!camera.current) throw new Error('카메라를 준비하지 못했어요. 다시 시도해 주세요.');
       run.preflight = false;
@@ -235,7 +241,7 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
       });
       const cues = async () => {
         // Never substitute wall-clock timers for actual written-media duration.
-        await guideFlexionRepetitions({
+        await (externalRotation ? guideExternalRotationRepetitions : abduction ? guideAbductionRepetitions : guideFlexionRepetitions)({
           signal, speak,
           waitForRecordedBaseline: () => guarded(new Promise<void>(resolve => {
             if (run.duration >= CAPTURE_PROTOCOL.baselineSeconds) resolve(); else run.baseline = resolve;
@@ -284,8 +290,9 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
           await speak('촬영이 끝났어요.', run.completionController.signal).catch(() => {});
         }
         if (run.discarded || !mounted.current) await FS.deleteAsync(result.uri, { idempotent: true });
-        // Recording starts only after confirmFraming passed, so side placement was checked by the server.
-        else handlers.current.onRecorded(result.uri, wasInterrupted, { startedAt, endedAt, device, side_view_confirmed: true });
+        // Framing passed; the true elbow angle and anatomical facing remain unverified.
+        else handlers.current.onRecorded(result.uri, wasInterrupted, { startedAt, endedAt, device, side_view_confirmed: !frontView,
+          ...(externalRotation ? { external_rotation_setup_confirmed: false } : {}) });
       } else if (!run.quiet) throw new Error('녹화 파일을 만들지 못했어요. 저장 공간을 확인한 뒤 다시 시도해 주세요.');
     } catch (e) {
       if (mounted.current && !run.discarded && !run.quiet) {
@@ -315,11 +322,11 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
         <StatusBar style="light" />
         {!session ? <>
           <View style={s.header}>
-            <Text accessibilityRole="header" style={s.title}>팔 앞으로 들기</Text>
+            <Text accessibilityRole="header" style={s.title}>{externalRotation ? '팔 바깥으로 돌리기' : abduction ? '팔 옆으로 들기' : '팔 앞으로 들기'}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="촬영 안내 닫기" style={s.iconButton} onPress={() => stop(true, true)}><X size={25} color={theme.camera.text} /></Pressable>
           </View>
           <ScrollView contentContainerStyle={s.guide}>
-            <CaptureInstructions movementId="shoulder_flexion" side={side} appearance="dark" />
+            <CaptureInstructions movementId={movementId} side={side} appearance="dark" />
             {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
             {permission?.canAskAgain === false && !permission.granted && <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()}><Text style={s.link}>카메라 권한 설정 열기</Text></Pressable>}
           </ScrollView>
@@ -330,8 +337,8 @@ export default function GuidedFlexionRecorder({ side = 'right', onClose, onRecor
           {frame.width > 0 && <View style={{ width: frame.width, height: frame.height, overflow: 'hidden' }}>
             <CameraView
               key={session.token} ref={camera} style={StyleSheet.absoluteFill}
-              facing="back" mirror={false} mode={session.mode} mute zoom={0} animateShutter={false}
-              selectedLens={Platform.OS === 'ios' ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined}
+              facing={externalRotation ? 'front' : 'back'} mirror={false} mode={session.mode} mute zoom={0} animateShutter={false}
+              selectedLens={Platform.OS === 'ios' && !externalRotation ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined}
               ratio="16:9" videoQuality="1080p" videoStabilizationMode="off"
               onCameraReady={() => {
                 const ready = attempt.current?.cameraReady;
