@@ -8,17 +8,16 @@ import type { Analysis, MovementId, Side, Symptoms } from './types';
  */
 export type RomSex = 'male' | 'female';
 export type RomProfile = { birthYear: number; sex: RomSex };
-export type RomLevel = 'typical' | 'below' | 'low' | 'very_low';
+/** `unrated`: no birth year/sex, so only age-independent checks apply. */
+export type RomLevel = 'typical' | 'below' | 'low' | 'very_low' | 'unrated';
 export type RomUrgency = 'none' | 'consult' | 'prompt';
 export type RomFinding = { id: 'painful_arc' | 'stiffness' | 'weakness' | 'neck'; title: string; detail: string; evidence: string };
 export type RomAssessment = {
   movement: MovementId;
   side: Side;
   angle: number;
-  age: number;
-  ageBand: string;
-  norm: NormStats;
-  z: number;
+  /** Peer comparison; null when the member has not entered birth year and sex. */
+  peer: { age: number; ageBand: string; norm: NormStats; z: number } | null;
   level: RomLevel;
   levelLabel: string;
   summary: string;
@@ -107,22 +106,23 @@ export function shoulderPainLevel(symptoms?: Partial<Symptoms> | null): number |
 export function assessRom(input: RomInput): RomAssessment | null {
   const now = input.now ?? new Date();
   const angle = finiteOrNull(input.angle);
-  if (angle === null || !isValidProfile(input.profile, now) || !(input.movement in FUNCTIONAL_DEG)) return null;
+  if (angle === null || !(input.movement in FUNCTIONAL_DEG)) return null;
   const { movement, side, symptoms } = input;
-  const age = ageFromBirthYear(input.profile.birthYear, now);
-  const { row, stats, clamped } = normFor(movement, input.profile.sex, age, side);
-  const z = (angle - stats.mean) / stats.sd;
+  const profile = isValidProfile(input.profile, now) ? input.profile : null;
+  const norm = profile ? normFor(movement, profile.sex, ageFromBirthYear(profile.birthYear, now), side) : null;
+  const stats = norm?.stats;
   const level: RomLevel = angle < SHOULDER_HEIGHT_DEG ? 'very_low'
+    : !stats ? 'unrated'
     : angle < stats.mean - 2 * stats.sd ? 'low'
     : angle < stats.q1 ? 'below' : 'typical';
-  const sexLabel = input.profile.sex === 'male' ? '남성' : '여성';
-  const peer = `${ageBandLabel(row)} ${sexLabel}`;
-  const levelLabel = { typical: '또래 일반 범위', below: '또래보다 다소 낮음', low: '또래보다 많이 낮음', very_low: '어깨 높이 미만' }[level];
-  const summary = {
-    typical: `${peer} 일반인 중 가운데 절반 이상의 범위(${stats.q1.toFixed(0)}° 이상)에 들어요.`,
-    below: `${peer} 일반인의 하위 25%(${stats.q1.toFixed(0)}° 미만)에 해당해요. 큰 이상은 아니지만 변화를 지켜보세요.`,
-    low: `${peer} 일반인 평균(${stats.mean.toFixed(0)}°)보다 크게 낮아요. 일반인 대부분이 이보다 높이 올려요.`,
-    very_low: `팔이 어깨 높이(90°)까지 올라가지 않았어요. ${peer} 평균은 ${stats.mean.toFixed(0)}°예요.`,
+  const peerLabel = norm && profile ? `${ageBandLabel(norm.row)} ${profile.sex === 'male' ? '남성' : '여성'}` : '';
+  const levelLabel = { typical: '또래 일반 범위', below: '또래보다 다소 낮음', low: '또래보다 많이 낮음', very_low: '어깨 높이 미만', unrated: '또래 비교 전' }[level];
+  const summary = !stats ? (level === 'very_low' ? '팔이 어깨 높이(90°)까지 올라가지 않았어요.' : '') : {
+    typical: `${peerLabel} 일반인 중 가운데 절반 이상의 범위(${stats.q1.toFixed(0)}° 이상)에 들어요.`,
+    below: `${peerLabel} 일반인의 하위 25%(${stats.q1.toFixed(0)}° 미만)에 해당해요. 큰 이상은 아니지만 변화를 지켜보세요.`,
+    low: `${peerLabel} 일반인 평균(${stats.mean.toFixed(0)}°)보다 크게 낮아요. 일반인 대부분이 이보다 높이 올려요.`,
+    very_low: `팔이 어깨 높이(90°)까지 올라가지 않았어요. ${peerLabel} 평균은 ${stats.mean.toFixed(0)}°예요.`,
+    unrated: '',
   }[level];
   const required = FUNCTIONAL_DEG[movement];
 
@@ -179,13 +179,14 @@ export function assessRom(input: RomInput): RomAssessment | null {
   const urgencyLabel = { none: '지금 급한 진료 신호는 없어요', consult: '정형외과·재활의학과 진료를 권해요', prompt: '가능한 빨리 진료를 받아 보세요' }[urgency];
 
   const notes: string[] = [];
-  if (clamped) notes.push(`${row.minAge}세 미만 자료가 없어 ${ageBandLabel(row)} 기준과 비교했어요.`);
+  if (norm?.clamped) notes.push(`${norm.row.minAge}세 미만 자료가 없어 ${ageBandLabel(norm.row)} 기준과 비교했어요.`);
   if (input.comfortRange) notes.push('편안한 범위까지만 올린 촬영이라 최대로 올린 각도보다 낮게 나올 수 있어요.');
   if (urgency === 'none') notes.push('통증이 2주 넘게 이어지거나 점점 심해지면 진료를 받아 보세요.');
   notes.push('넘어지거나 부딪힌 뒤 갑자기 팔을 못 들거나, 팔 감각이 떨어지고 심하게 붓는다면 바로 응급 진료를 받으세요.');
 
   return {
-    movement, side, angle, age, ageBand: peer, norm: stats, z, level, levelLabel, summary,
+    movement, side, angle, level, levelLabel, summary,
+    peer: norm && profile ? { age: ageFromBirthYear(profile.birthYear, now), ageBand: peerLabel, norm: norm.stats, z: (angle - norm.stats.mean) / norm.stats.sd } : null,
     functional: { required, met: angle >= required }, urgency, urgencyLabel, urgencyReasons: reasons, findings, notes,
   };
 }

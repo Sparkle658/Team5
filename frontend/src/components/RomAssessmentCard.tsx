@@ -69,9 +69,11 @@ export function RomAssessmentCard({ compact = false, ...input }: Props) {
   const { profile, loaded } = useRomProfile();
   if (!loaded || input.angle == null || !Number.isFinite(input.angle)) return null;
   const header = <Text style={{ ...strong, fontSize: theme.fontSize[16] }}>또래 비교·진료 안내</Text>;
-  if (!profile) return <View style={card}>{header}<Text style={text}>{MISSING_PROFILE}</Text></View>;
+  // Age-independent care signals still show without birth year/sex; only the peer comparison waits.
   const result = assessRom({ ...input, profile });
   if (!result) return null;
+  const peer = result.peer;
+  const missingProfile = <Text style={text}>{MISSING_PROFILE}</Text>;
   const tone = urgencyTone[result.urgency];
   const careBox = <View style={{ borderRadius: theme.radius[12], backgroundColor: tone.backgroundColor, padding: theme.space[12], gap: theme.space[4] }}>
     <Text style={{ ...strong, color: tone.color }}>{result.urgencyLabel}</Text>
@@ -80,21 +82,24 @@ export function RomAssessmentCard({ compact = false, ...input }: Props) {
   if (compact) {
     return <View style={card}>
       {header}
-      <Text style={strong}>{result.angle.toFixed(0)}° · {result.levelLabel}</Text>
+      <Text style={strong}>{result.angle.toFixed(0)}°{result.level === 'unrated' ? '' : ` · ${result.levelLabel}`}</Text>
       {careBox}
-      <Text style={text}>자세한 비교와 이유는 기록을 저장한 뒤 내 기록에서 볼 수 있어요.</Text>
+      {!peer && missingProfile}
+      <Text style={text}>자세한 {peer ? '비교와 ' : ''}이유는 기록을 저장한 뒤 내 기록에서 볼 수 있어요.</Text>
     </View>;
   }
   return <View style={card}>
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
       {header}
-      <Text style={text}>{profile.birthYear}년생 · {profile.sex === 'male' ? '남' : '여'}</Text>
+      {profile && <Text style={text}>{profile.birthYear}년생 · {profile.sex === 'male' ? '남' : '여'}</Text>}
     </View>
 
     <View style={{ gap: theme.space[4] }}>
-      <Text style={strong}>{result.angle.toFixed(0)}° · {result.levelLabel}</Text>
-      <Text style={text}>{result.summary}</Text>
-      <Text style={text}>또래 기준({result.ageBand}, {input.side === 'left' ? '왼쪽' : '오른쪽'}): 평균 {result.norm.mean.toFixed(0)}° · 일반 범위 {result.norm.q1.toFixed(0)}–{result.norm.q3.toFixed(0)}°</Text>
+      <Text style={strong}>{result.angle.toFixed(0)}°{result.level === 'unrated' ? '' : ` · ${result.levelLabel}`}</Text>
+      {!!result.summary && <Text style={text}>{result.summary}</Text>}
+      {peer
+        ? <Text style={text}>또래 기준({peer.ageBand}, {input.side === 'left' ? '왼쪽' : '오른쪽'}): 평균 {peer.norm.mean.toFixed(0)}° · 일반 범위 {peer.norm.q1.toFixed(0)}–{peer.norm.q3.toFixed(0)}°</Text>
+        : missingProfile}
       <Text style={text}>일상생활에 필요한 각도({result.functional.required}°) {result.functional.met ? '이상이에요.' : '보다 낮아 머리 손질·높은 곳 물건 꺼내기 등이 불편할 수 있어요.'}</Text>
     </View>
 
@@ -112,6 +117,6 @@ export function RomAssessmentCard({ compact = false, ...input }: Props) {
       : <Text style={text}>기록한 각도와 증상에서 특정 질환을 의심할 만한 양상은 보이지 않았어요.</Text>}
 
     {result.notes.map(note => <Text key={note} style={text}>· {note}</Text>)}
-    <Text style={{ ...text, fontSize: theme.fontSize[11] }}>기준: Gill 외 2020(호주 성인 2,404명, 경사계로 잰 능동 각도). 앱은 영상으로 추정한 각도라 측정 방식이 달라 참고용이며, 진단을 대신하지 않아요.</Text>
+    <Text style={{ ...text, fontSize: theme.fontSize[11] }}>{peer ? '' : '또래 비교 '}기준: Gill 외 2020(호주 성인 2,404명, 경사계로 잰 능동 각도). 앱은 영상으로 추정한 각도라 측정 방식이 달라 참고용이며, 진단을 대신하지 않아요.</Text>
   </View>;
 }

@@ -27,10 +27,22 @@ test('levels follow Q1, mean − 2 SD and shoulder height', () => {
   assert.equal(level(80), 'very_low');
 });
 
-test('missing profile or angle yields no assessment', () => {
-  assert.equal(assessRom({ movement: 'shoulder_flexion', side: 'right', angle: 150, profile: null, now }), null);
+test('missing angle yields no assessment', () => {
   assert.equal(assessRom({ movement: 'shoulder_flexion', side: 'right', angle: null, profile: male42, now }), null);
-  assert.equal(assessRom({ movement: 'shoulder_flexion', side: 'right', angle: 150, profile: { birthYear: 2030, sex: 'male' }, now }), null);
+});
+
+test('without birth year and sex, care guidance still applies but peer comparison is skipped', () => {
+  const unrated = assessRom({ movement: 'shoulder_flexion', side: 'right', angle: 150, profile: null, now })!;
+  assert.equal(unrated.level, 'unrated');
+  assert.equal(unrated.peer, null);
+  assert.equal(unrated.urgency, 'none');
+  assert.equal(assessRom({ movement: 'shoulder_flexion', side: 'right', angle: 150, profile: { birthYear: 2030, sex: 'male' }, now })!.peer, null);
+  const severe = assessRom({ movement: 'shoulder_flexion', side: 'right', angle: 40, profile: null, now })!;
+  assert.equal(severe.level, 'very_low');
+  assert.equal(severe.urgency, 'prompt');
+  const arc = assessRom({ movement: 'shoulder_abduction', side: 'left', angle: 150, profile: undefined, now, painOnsetAngle: 90 })!;
+  assert.deepEqual(arc.findings.map(item => item.id), ['painful_arc']);
+  assert.equal(arc.urgency, 'consult');
 });
 
 test('typical range without symptoms has no urgency or findings', () => {
