@@ -34,11 +34,13 @@ import {
   X,
 } from 'lucide-react-native'
 import CameraRecorder from './camera-recorder'
-import { baselineLabel, setupForCamera, setupForLibrary, setupForReanalysis } from './lib/capture-source'
+import { COMFORT_CAPTURE_PROTOCOL, baselineLabel, setupForCamera, setupForLibrary, setupForReanalysis } from './lib/capture-source'
 import { CaptureInstructions } from './components/CaptureInstructions'
 import { RecordDateInput } from './components/RecordDateInput'
 import { FramingGuide } from './components/FramingGuide'
 import { MovementTiming } from './components/MovementTiming'
+import { RomAssessmentCard, RomProfileInput } from './components/RomAssessmentCard'
+import { elevationAngle } from './lib/rom-assessment'
 import { isUpperBodyMetric, armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
 import * as DocumentPicker from 'expo-document-picker'
 import { CapturePreview } from './components/CapturePreview'
@@ -606,6 +608,9 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                 <RecordDateInput value={draft.capturedAt} onChange={capturedAt => update({ capturedAt })} disabled={blocked} />
               </View>
               <View style={s.preparationDivider}>
+                <RomProfileInput disabled={blocked} />
+              </View>
+              <View style={s.preparationDivider}>
                 <SymptomPresence label={capture ? '재촬영 전 어깨 통증' : '촬영 전 어깨 통증'} present={preRecordingPainPresence(draft.preRecording)} onPresence={value => update(current => ({ preRecording: setPreRecordingPainPresence(current.preRecording, value) }))} value={draft.preRecording?.pain} onScore={value => update(current => ({ preRecording: setPreRecordingPainScore(current.preRecording, value) }))} disabled={blocked} />
               </View>
               <View style={s.preparationDivider}>
@@ -690,6 +695,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
               </View>
               <Text style={s.cardSub}>똑바로 선 차렷 자세를 0°로 보았을 때, 팔을 위로 들어 올린 각도를 영상으로 추정한 값이에요.</Text>
             </View>
+            {capture && !movementChanged && <RomAssessmentCard compact movement={movementId} side={capture.setup.side} angle={elevationAngle(analysis)} comfortRange={analysis?.result?.versions.protocol === COMFORT_CAPTURE_PROTOCOL} />}
             <View style={s.row12}>
               <Pressable disabled={blocked} onPress={() => setStep(1)} style={[s.outlineButton, { minHeight: 48 }, blocked && { opacity: 0.4 }]}>
                 <RotateCcw size={16} color={theme.text.primary} /><Text style={s.outlineButtonText}>다시 촬영</Text>
@@ -736,6 +742,21 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
       <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} facingDirection={facing} referenceMode={referenceMode} onClose={() => { cameraPreparation.current = null; setCameraOpen(false) }} onRecorded={handleRecorded} />
     </View>
   )
+}
+
+const OTHER_MOVEMENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
+
+/** Latest analysed record of the other elevation on the same side within 30 days, for a two-plane pattern. */
+function otherMovementAngle(record, records) {
+  const other = record.movement_id === 'shoulder_abduction' ? 'shoulder_flexion' : record.movement_id === 'shoulder_flexion' ? 'shoulder_abduction' : null
+  const at = Date.parse(record.captured_at)
+  if (!other || !Number.isFinite(at)) return null
+  const match = (records ?? [])
+    .filter(item => item.movement_id === other && item.setup.side === record.setup.side && Math.abs(Date.parse(item.captured_at) - at) <= OTHER_MOVEMENT_WINDOW_MS)
+    .map(item => ({ item, angle: elevationAngle(item.analysis) }))
+    .filter(entry => entry.angle !== null)
+    .sort((a, b) => Math.abs(Date.parse(a.item.captured_at) - at) - Math.abs(Date.parse(b.item.captured_at) - at))[0]
+  return match ? { movement: other, angle: match.angle } : null
 }
 
 const deltaColors = { arm_trunk_angle_deg: theme.data.trend.armText, trunk_tilt_deg: theme.data.trend.trunkText, head_trunk_angle_deg: theme.data.trend.trunkText }
@@ -808,6 +829,9 @@ function DetailView({ record, records, catalog, source, onBack }) {
         <MovementTiming analysis={record.analysis} />
         <Text style={s.cardSub}>변화량은 관찰된 수치 차이예요. 진단·치료 효과·최소검출변화를 판정하지 않아요.</Text>
       </View>
+      <RomAssessmentCard movement={record.movement_id} side={record.setup.side} angle={elevationAngle(record.analysis)} symptoms={symptoms}
+        painOnsetAngle={record.pain_onset_observation?.status === 'available' ? record.pain_onset_observation.angle_deg : null}
+        other={otherMovementAngle(record, records)} comfortRange={record.analysis?.result?.versions.protocol === COMFORT_CAPTURE_PROTOCOL} />
       <View style={[s.card, s.shadowSm]}>
         <Text style={s.cardTitle}>증상 기록</Text>
         <RecordingSymptomSummary symptoms={symptoms} />

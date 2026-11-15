@@ -54,6 +54,27 @@ class ProfilePatch(Contract):
         return value.strip() if isinstance(value, str) else value
 
 
+MIN_BIRTH_YEAR = 1900
+
+
+class PeerProfile(Contract):
+    """Birth year and sex used only for the age/sex norm comparison in the app."""
+    birth_year: int = Field(strict=True, ge=MIN_BIRTH_YEAR)
+    sex: Literal["male", "female"]
+
+    @field_validator("birth_year")
+    @classmethod
+    def not_in_future(cls, value):
+        if value > date.today().year:
+            raise ValueError("출생연도는 올해보다 늦을 수 없어요.")
+        return value
+
+
+class PeerProfileResponse(Contract):
+    birth_year: int | None = None
+    sex: Literal["male", "female"] | None = None
+
+
 class PasswordChange(Contract):
     current_password: SecretStr = Field(min_length=1, max_length=128)
     new_password: SecretStr = Field(min_length=4, max_length=128)
