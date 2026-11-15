@@ -7,13 +7,15 @@ import type { Analysis, MovementId, Side, Symptoms } from './types';
  * angles, so passive range, strength tests and imaging are left to a clinician.
  */
 export type RomSex = 'male' | 'female';
+/** Gill 2020 covers elevation only; external rotation has no comparable norm here. */
+export type RomMovement = 'shoulder_flexion' | 'shoulder_abduction';
 export type RomProfile = { birthYear: number; sex: RomSex };
 /** `unrated`: no birth year/sex, so only age-independent checks apply. */
 export type RomLevel = 'typical' | 'below' | 'low' | 'very_low' | 'unrated';
 export type RomUrgency = 'none' | 'consult' | 'prompt';
 export type RomFinding = { id: 'painful_arc' | 'stiffness' | 'weakness' | 'neck'; title: string; detail: string; evidence: string };
 export type RomAssessment = {
-  movement: MovementId;
+  movement: RomMovement;
   side: Side;
   angle: number;
   /** Peer comparison; null when the member has not entered birth year and sex. */
@@ -45,16 +47,16 @@ export type RomInput = {
 
 export const MIN_BIRTH_YEAR = 1900;
 /** Functional range for daily tasks (Namdari et al. 2012, J Shoulder Elbow Surg). */
-export const FUNCTIONAL_DEG: Record<MovementId, number> = { shoulder_flexion: 121, shoulder_abduction: 128 };
+export const FUNCTIONAL_DEG: Record<RomMovement, number> = { shoulder_flexion: 121, shoulder_abduction: 128 };
 /** Common working cutoff below which active elevation is "pseudoparalytic" (shoulder height). */
 export const SHOULDER_HEIGHT_DEG = 90;
 export const SEVERE_LIMIT_DEG = 45;
 export const PAINFUL_ARC: [number, number] = [60, 120];
 /** Stiffness criteria used in frozen-shoulder studies: flexion ≤100° (Yoo), abduction ≤90° (Robinson), both ≤120° (Mansat/Watson). */
-export const STIFF_SINGLE: Record<MovementId, number> = { shoulder_flexion: 100, shoulder_abduction: 90 };
+export const STIFF_SINGLE: Record<RomMovement, number> = { shoulder_flexion: 100, shoulder_abduction: 90 };
 export const STIFF_BOTH_DEG = 120;
 
-const MOVEMENT_LABEL: Record<MovementId, string> = { shoulder_flexion: '앞으로 들기', shoulder_abduction: '옆으로 들기' };
+const MOVEMENT_LABEL: Record<RomMovement, string> = { shoulder_flexion: '앞으로 들기', shoulder_abduction: '옆으로 들기' };
 
 /**
  * Camera-vertical elevation is the only app angle comparable with gravity-referenced
@@ -66,7 +68,9 @@ export function elevationAngle(analysis?: Analysis | null): number | null {
   const metric = result.metrics.arm_elevation_deg;
   if (metric && metric.quality.status !== 'unavailable') { const value = finiteOrNull(metric.value); if (value !== null) return value; }
   const observed = result.observed_motion;
-  return observed && observed.status !== 'unavailable' ? finiteOrNull(observed.max_angle_deg) : null;
+  // External-rotation observations use a forearm projection, not camera-vertical elevation.
+  if (!observed || !('status' in observed) || observed.status === 'unavailable') return null;
+  return finiteOrNull(observed.max_angle_deg);
 }
 
 export function ageFromBirthYear(birthYear: number, now = new Date()): number {
@@ -79,7 +83,11 @@ export function isValidProfile(profile: unknown, now = new Date()): profile is R
     && value.birthYear >= MIN_BIRTH_YEAR && value.birthYear <= now.getFullYear();
 }
 
-export function normFor(movement: MovementId, sex: RomSex, age: number, side: Side): { row: NormRow; stats: NormStats; clamped: boolean } {
+export function isRomMovement(movement: unknown): movement is RomMovement {
+  return movement === 'shoulder_flexion' || movement === 'shoulder_abduction';
+}
+
+export function normFor(movement: RomMovement, sex: RomSex, age: number, side: Side): { row: NormRow; stats: NormStats; clamped: boolean } {
   const rows = (movement === 'shoulder_abduction' ? GILL_ABDUCTION : GILL_FLEXION).filter(row => row.sex === sex);
   const clamped = age < rows[0].minAge;
   const row = clamped ? rows[0] : rows.find(item => age >= item.minAge && (item.maxAge === null || age <= item.maxAge)) ?? rows[rows.length - 1];
@@ -106,8 +114,8 @@ export function shoulderPainLevel(symptoms?: Partial<Symptoms> | null): number |
 export function assessRom(input: RomInput): RomAssessment | null {
   const now = input.now ?? new Date();
   const angle = finiteOrNull(input.angle);
-  if (angle === null || !(input.movement in FUNCTIONAL_DEG)) return null;
   const { movement, side, symptoms } = input;
+  if (angle === null || !isRomMovement(movement)) return null;
   const profile = isValidProfile(input.profile, now) ? input.profile : null;
   const norm = profile ? normFor(movement, profile.sex, ageFromBirthYear(profile.birthYear, now), side) : null;
   const stats = norm?.stats;
