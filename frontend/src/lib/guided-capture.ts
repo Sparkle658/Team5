@@ -1,8 +1,8 @@
-import { FLEXION_MAX_REPETITIONS } from './capture-protocol.ts';
+import { CAPTURE_PROTOCOL, FLEXION_MAX_REPETITIONS, EXTERNAL_ROTATION_REPETITIONS } from './capture-protocol.ts';
 
 /** Preflight policy. These are framing heuristics, not diagnostic thresholds. */
 export const FRAMING_POLICY = { intervalMs: 1000, timeoutMs: 30000, stableResults: 2, repeatCueMs: 5000, feedbackGapMs: 5000 } as const;
-export type FramingStage = 'comfortable';
+export type FramingStage = 'comfortable' | 'external_rotation' | 'front_abduction';
 export type FramingAnswer = {
   status: 'ready' | 'adjust';
   guidance_code: string;
@@ -88,6 +88,7 @@ export function guarded<T>(operation: Promise<T>, signal: AbortSignal, timeoutMs
 export async function confirmFraming(options: {
   signal: AbortSignal;
   side: 'left' | 'right';
+  stage?: FramingStage;
   inspect: (stage: FramingStage) => Promise<FramingAnswer | null>;
   speak: (text: string) => Promise<void>;
   now?: () => number;
@@ -107,13 +108,14 @@ export async function confirmFraming(options: {
     if (now() >= deadline) throw new Error('30초 동안 구도를 확인하지 못했어요. 휴대폰 위치와 조명을 확인한 뒤 다시 시도해 주세요.');
   };
   live();
-  await speak(`화면 안에 옆으로 서서 ${options.side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽을 향하게 해 주세요. 팔은 편안하게 두세요. 구도를 먼저 확인합니다.`);
+  const stage = options.stage ?? 'comfortable';
+  await speak(stage !== 'comfortable' ? '카메라를 정면으로 마주 보고 서 주세요. 양쪽 어깨와 팔꿈치, 손목이 보이게 해 주세요. 구도를 먼저 확인합니다.' : `화면 안에 옆으로 서서 ${options.side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽을 향하게 해 주세요. 팔은 편안하게 두세요. 구도를 먼저 확인합니다.`);
   live();
   let stable = 0;
   while (stable < FRAMING_POLICY.stableResults) {
     if (nextInspection > now()) await wait(nextInspection - now(), signal);
     live();
-    const answer = await inspect('comfortable');
+    const answer = await inspect(stage);
     // Leave a full interval after the response; slow image processing cannot
     // make two HTTP request starts bunch together.
     nextInspection = now() + FRAMING_POLICY.intervalMs;
@@ -130,7 +132,10 @@ export async function confirmFraming(options: {
       correctionStreak = 0;
       continue; // Busy is never evidence of either readiness or movement direction.
     }
-    const cue = framingCue(answer);
+    const cue = stage !== 'comfortable' && answer.guidance_code === 'landmarks_uncertain'
+      ? '양쪽 어깨와 팔꿈치, 손목이 화면에 보이도록 해 주세요.'
+      : stage === 'external_rotation' && answer.guidance_code === 'check_phone_height'
+        ? '휴대폰 높이를 팔꿈치 부근에 맞추고 상체가 화면 안에 들어오게 해 주세요.' : framingCue(answer);
     // Old raised/down requests remain supported by the server, but those angle
     // prompts cannot be applied to a comfortable-range recording.
     if (answer.status !== 'adjust' || !cue || ['lower_arm', 'raise_arm'].includes(answer.guidance_code)) {
@@ -210,5 +215,40 @@ export async function guardedResource<T>(
     // pending continuation above owns disposal. No image data is logged.
     void pending.then(dispose).catch(() => {});
     throw error;
+  }
+}
+
+/** Uses the same recorded baseline and cancellation checks as flexion. */
+export async function guideExternalRotationRepetitions(options: Parameters<typeof guideFlexionRepetitions>[0]): Promise<void> {
+  const { signal, speak } = options;
+  const pause = options.wait ?? waitFor;
+  await options.waitForRecordedBaseline();
+  assertLive(signal);
+  for (let i = 0; i < EXTERNAL_ROTATION_REPETITIONS; i++) {
+    for (const [text, ms] of [
+      ['팔꿈치를 옆구리에 붙이고 손을 바깥으로 천천히 돌려 주세요.', 2000],
+      ['가능한 지점에서 잠시 멈추세요.', 1000],
+      ['처음 자세로 천천히 돌아오세요.', 2000],
+    ] as const) {
+      assertLive(signal);
+      await speak(text);
+      assertLive(signal);
+      await pause(ms, signal);
+    }
+  }
+}
+
+export async function guideAbductionRepetitions(options: Parameters<typeof guideFlexionRepetitions>[0]): Promise<void> {
+  const { signal, speak } = options;
+  const pause = options.wait ?? waitFor;
+  await options.waitForRecordedBaseline();
+  assertLive(signal);
+  for (let i = 0; i < CAPTURE_PROTOCOL.targetRepetitions; i++) {
+    for (const text of ['팔을 옆으로 천천히 올려 주세요.', '팔을 옆으로 천천히 내려 주세요.']) {
+      assertLive(signal);
+      await speak(text);
+      assertLive(signal);
+      await pause(2500, signal);
+    }
   }
 }

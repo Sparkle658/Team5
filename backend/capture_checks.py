@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 import numpy as np
 
 from analysis.framing import FramingConfig, evaluate_framing
+from analysis.front_framing import evaluate_front_framing
 from analysis.pose import PoseEstimator
 from analysis.setup_models import manifest
 from backend.auth import CurrentMember, current_member
@@ -112,7 +113,8 @@ class CaptureCheckService:
             estimator.reset()
             try:
                 keypoints = estimator(frame)
-                return evaluate_framing(keypoints, frame.shape[1], frame.shape[0], side, stage,
+                evaluate = evaluate_front_framing if stage in ("external_rotation", "front_abduction") else evaluate_framing
+                return evaluate(keypoints, frame.shape[1], frame.shape[0], side, stage,
                                         self.config, estimator.last_reason, guidance_mode=guidance_mode)
             finally:
                 estimator.reset()
@@ -175,7 +177,7 @@ async def capture_check(
     request: Request,
     request_id: Annotated[str, Query(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")],
     side: Literal["left", "right"],
-    stage: Literal["down", "raised", "comfortable"],
+    stage: Literal["down", "raised", "comfortable", "external_rotation", "front_abduction"],
     guidance_mode: Literal["basic", "directional"] = "basic",
     member: CurrentMember = Depends(current_member),
 ):

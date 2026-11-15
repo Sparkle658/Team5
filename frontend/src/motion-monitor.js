@@ -33,11 +33,10 @@ import {
   Video,
   X,
 } from 'lucide-react-native'
-import CameraRecorder from './camera-recorder'
+import CameraRecorder from './components/CameraRecorder'
 import { baselineLabel, setupForCamera, setupForLibrary, setupForReanalysis } from './lib/capture-source'
 import { CaptureInstructions } from './components/CaptureInstructions'
 import { RecordDateInput } from './components/RecordDateInput'
-import { FramingGuide } from './components/FramingGuide'
 import { MovementTiming } from './components/MovementTiming'
 import { ExternalRotationSummary } from './components/ExternalRotationSummary'
 import { isUpperBodyMetric, armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
@@ -286,13 +285,6 @@ function Dashboard({ source, catalog, onRecord }) {
   </View>
 }
 
-function CaptureGuidePreview({ facing, referenceMode, front, side, movementId }) {
-  return <View style={s.camera}>
-    <View style={s.cameraGlow} /><View style={{ height: '100%', aspectRatio: 9 / 16, alignSelf: 'center' }}><FramingGuide facing={facing} referenceMode={referenceMode} view={isExternalRotation(movementId) ? 'external_rotation' : front ? 'front' : 'side'} side={side} /></View>
-    <View style={s.cameraCaption}><Text style={s.cameraCaptionText}>{side === 'left' ? '왼팔' : '오른팔'} · {front ? '정면' : '측면'} 구도</Text></View>
-  </View>
-}
-
 // 기록하기 단계별 도움말
 const helpContent = {
   1: {
@@ -443,7 +435,6 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const front = isFrontView(movementId)
   const [showHelp, setShowHelp] = useState(false)
   const [showCaptureSettings, setShowCaptureSettings] = useState(false)
-  const [showFraming, setShowFraming] = useState(false)
   const symptoms = draft.symptoms
   const painRegions = symptoms.pain_regions
   const groupPain = symptoms.group_pain
@@ -648,9 +639,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
             {front && <View style={s.card}>
               <View style={[s.rowBetween, { marginBottom: theme.space[12] }]}>
                 <Text style={s.cardTitle}>촬영 주의사항</Text>
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFraming }} onPress={() => setShowFraming(value => !value)} style={s.disclosureAction}><Text style={s.linkText}>{showFraming ? '구도 접기' : '구도 보기'}</Text></Pressable>
               </View>
-              {showFraming && <View style={{ marginBottom: theme.space[16] }}><CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} movementId={movementId} /></View>}
               <CaptureInstructions referenceMode={referenceMode} movementId={movementId} side={side} compact />
             </View>}
             {movementChanged && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>현재 영상과 동작이 달라요. 다시 촬영해 주세요.</Text>}
@@ -744,7 +733,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
         )}
       </View>
       <HelpModal visible={showHelp} step={step} onClose={() => setShowHelp(false)} movementId={movementId} referenceMode={referenceMode} side={side} />
-      <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} facingDirection={facing} referenceMode={referenceMode} onClose={() => { cameraPreparation.current = null; setCameraOpen(false) }} onRecorded={handleRecorded} />
+      <CameraRecorder visible={cameraOpen} movementId={movementId} side={side} onClose={() => { cameraPreparation.current = null; setCameraOpen(false) }} onRecorded={handleRecorded} />
     </View>
   )
 }
@@ -1044,14 +1033,7 @@ const s = StyleSheet.create({
   privacyText: { marginTop: theme.space[2], fontSize: theme.fontSize[12], lineHeight: theme.lineHeight[18], color: theme.action.onSoft },
 
   camera: { height: 288, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: theme.radius[32], backgroundColor: theme.surface.dark },
-  cameraGlow: { position: 'absolute', top: '10%', width: 260, height: 260, borderRadius: theme.radius[130], backgroundColor: theme.camera.glow, opacity: 0.35 },
-  // guides are positioned explicitly so they stay centered in the 288px-tall camera box
-  guideBody: { position: 'absolute', top:' 14', left: '50%', marginLeft: -88, width: 176, height: 260, borderRadius: theme.radius[88], borderWidth: 2, borderStyle: 'dashed', borderColor: theme.camera.guideStrong },
-  guideHead: { position: 'absolute', top: 52, left: '50%', marginLeft: -30, width: 60, height: 60, borderRadius: theme.radius[30], borderWidth: 2, borderColor: theme.camera.guideSoft },
-  guideTorso: { position: 'absolute', top: 118, left: '50%', marginLeft: -62, width: 124, height: 124, borderRadius: theme.radius[56], borderWidth: 2, borderColor: theme.camera.guideSoft },
-  cameraCaption: { position: 'absolute', bottom: 16, borderRadius: theme.radius.pill, backgroundColor: theme.camera.caption, paddingHorizontal: theme.space[12], paddingVertical: theme.space[6] },
   cameraCaptionText: { fontSize: theme.fontSize[11], textAlign: 'center', color: theme.camera.text },
-  keypoint: { position: 'absolute', width: 8, height: 8, borderRadius: theme.radius[4] },
 
   modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: theme.surface.modalBackdrop, padding: theme.space[16] },
   modalCard: { maxHeight: '100%', flexShrink: 1, borderRadius: theme.radius[32], backgroundColor: theme.surface.card, padding: theme.space[24] },

@@ -57,7 +57,7 @@ export type Draft = { requestId: string; capturedAt: string; captureFileRequestI
 export type Member = { id: string; email: string; nickname: string };
 export type AuthResult = { user: Member; token: string; expires_at: string };
 
-export type CaptureCheckStage = 'down' | 'raised' | 'comfortable';
+export type CaptureCheckStage = 'down' | 'raised' | 'comfortable' | 'external_rotation' | 'front_abduction';
 export type CaptureFrameEdge = 'left' | 'right' | 'top' | 'bottom';
 export type CaptureFramingIssue = 'boundary_clearance' | 'frame_too_large' | 'off_center' | 'frame_too_small' | 'vertical_alignment';
 export type CaptureCheckResult = {
