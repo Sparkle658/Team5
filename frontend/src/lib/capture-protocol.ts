@@ -1,7 +1,7 @@
 /** Filming guidance only. These timings are not diagnostic thresholds. */
 export const CAPTURE_PROTOCOL = {
   baselineSeconds: 3,
-  targetRepetitions: 5,
+  targetRepetitions: 3,
   maxRecordingSeconds: 59,
 } as const;
 

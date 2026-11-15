@@ -289,11 +289,12 @@ test('external rotation records baseline first and guides exactly three outward-
   assert.equal(events.filter(text => text.includes('돌아오세요')).length, 3);
 });
 
-test('abduction keeps five cycles in the shared recording flow', async () => {
+test('abduction uses three cycles like the other movements', async () => {
   const { guideAbductionRepetitions } = await import('../src/lib/guided-capture.ts');
   const spoken: string[] = [];
   await guideAbductionRepetitions({ signal: new AbortController().signal, waitForRecordedBaseline: async () => {},
     speak: async text => { spoken.push(text); }, wait: async () => {},
   });
-  assert.equal(spoken.filter(text => text.includes('올려')).length, 5);
+  assert.equal(spoken.filter(text => text.includes('올려')).length, 3);
+  assert.equal(spoken.filter(text => text.includes('내려')).length, 3);
 });
