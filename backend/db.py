@@ -105,6 +105,7 @@ def _initialize_locked(data_dir: Path) -> None:
                     connection.execute(statement)
             _migrate_member_auth(connection)
             _migrate_notifications(connection)
+            _migrate_peer_profiles(connection)
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -174,6 +175,19 @@ def _migrate_notifications(connection) -> None:
             connection.execute(statement)
     connection.execute("INSERT OR IGNORE INTO schema_migrations VALUES (2,?,?)",
                        ("analysis-completion-notifications", now()))
+
+
+def _migrate_peer_profiles(connection) -> None:
+    """Birth year and sex for the peer-norm comparison, kept with the login identity only.
+
+    Deliberately separate from participants and sessions: withdrawal deletes this row
+    together with the account, so it never joins the retained research records.
+    """
+    connection.execute("""CREATE TABLE IF NOT EXISTS member_peer_profiles (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        birth_year INTEGER NOT NULL, sex TEXT NOT NULL CHECK(sex IN ('male','female')),
+        updated_at TEXT NOT NULL)""")
+    connection.execute("INSERT OR IGNORE INTO schema_migrations VALUES (3,?,?)", ("member-peer-profiles", now()))
 
 
 def _archive_empty_legacy(connection) -> None:

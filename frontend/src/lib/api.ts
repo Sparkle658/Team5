@@ -80,6 +80,9 @@ export const loginMember = (email: string, password: string) => request<AuthResu
 export const registerMember = (email: string, password: string, nickname: string) => request<AuthResult>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, nickname }) }, { authenticated: false });
 export const getCurrentMember = () => request<Member>('/auth/me');
 export const patchCurrentMember = (nickname: string) => request<Member>('/auth/me', { method: 'PATCH', body: JSON.stringify({ nickname }) });
+export type PeerProfileBody = { birth_year: number | null; sex: 'male' | 'female' | null };
+export const getPeerProfile = () => request<PeerProfileBody>('/auth/me/peer-profile');
+export const putPeerProfile = (birth_year: number, sex: 'male' | 'female') => request<PeerProfileBody>('/auth/me/peer-profile', { method: 'PUT', body: JSON.stringify({ birth_year, sex }) });
 export const changeMemberPassword = (current_password: string, new_password: string) => request<void>('/auth/change-password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) });
 // Polling may receive 401 as soon as the account is deleted. Let this explicit
 // destructive request finish so local cleanup can follow a confirmed success.

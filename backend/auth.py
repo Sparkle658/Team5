@@ -17,7 +17,7 @@ from pwdlib import PasswordHash
 
 from backend import db
 from backend.schemas import (AccountWithdrawal, LoginRequest, LoginResponse, MemberResponse, PasswordChange,
-                             ProfilePatch, RegisterRequest)
+                             PeerProfile, PeerProfileResponse, ProfilePatch, RegisterRequest)
 
 SESSION_SECONDS = 30 * 24 * 60 * 60
 PASSWORD_HASH = PasswordHash.recommended()
@@ -185,6 +185,28 @@ def update_profile(payload: ProfilePatch, request: Request, member: CurrentMembe
         return user_public(connection.execute("SELECT * FROM users WHERE id=?", (member.id,)).fetchone())
 
 
+def peer_profile(connection, user_id: str) -> dict:
+    row = connection.execute("SELECT birth_year, sex FROM member_peer_profiles WHERE user_id=?", (user_id,)).fetchone()
+    return {"birth_year": row["birth_year"], "sex": row["sex"]} if row else {"birth_year": None, "sex": None}
+
+
+@router.get("/me/peer-profile", response_model=PeerProfileResponse)
+def get_peer_profile(request: Request, member: CurrentMember = Depends(current_member)):
+    with db.reader(request.app.state.data_dir) as connection:
+        assert_current_member(connection, member)
+        return peer_profile(connection, member.id)
+
+
+@router.put("/me/peer-profile", response_model=PeerProfileResponse)
+def put_peer_profile(payload: PeerProfile, request: Request, member: CurrentMember = Depends(current_member)):
+    with db.transaction(request.app.state.data_dir) as connection:
+        assert_current_member(connection, member)
+        connection.execute("""INSERT INTO member_peer_profiles (user_id, birth_year, sex, updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET birth_year=excluded.birth_year, sex=excluded.sex, updated_at=excluded.updated_at""",
+            (member.id, payload.birth_year, payload.sex, db.now()))
+        return peer_profile(connection, member.id)
+
+
 @router.post("/change-password", status_code=204)
 def change_password(payload: PasswordChange, request: Request, member: CurrentMember = Depends(current_member)):
     storage = request.app.state.data_dir
@@ -227,6 +249,7 @@ def withdraw(payload: AccountWithdrawal, request: Request, member: CurrentMember
         connection.execute("UPDATE sessions SET owner_user_id=NULL WHERE owner_user_id=?", (member.id,))
         connection.execute("UPDATE videos SET owner_user_id=NULL WHERE owner_user_id=?", (member.id,))
         connection.execute("DELETE FROM auth_sessions WHERE user_id=?", (member.id,))
+        connection.execute("DELETE FROM member_peer_profiles WHERE user_id=?", (member.id,))
         connection.execute("DELETE FROM users WHERE id=?", (member.id,))
         connection.execute("DELETE FROM auth_attempts WHERE id=?", (attempt,))
     return Response(status_code=204)
