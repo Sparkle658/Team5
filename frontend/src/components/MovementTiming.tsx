@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { theme } from '../theme';
-import type { Analysis, MotionPhase } from '../lib/types';
+import type { Analysis, MotionAttempt, MotionPhase, ObservedMotion } from '../lib/types';
 import { COMFORT_CAPTURE_PROTOCOL } from '../lib/capture-source';
 import { qualityReason } from '../lib/quality-labels';
+import { isExternalRotationAnalysis } from '../lib/measurement-display';
 
 function describe(phase: MotionPhase | undefined): string {
   if (!phase?.valid || phase.duration_s == null || phase.mean_speed_deg_s == null) {
@@ -18,9 +19,10 @@ export function MovementTiming({ analysis }: { analysis?: Analysis | null }) {
   const result = analysis?.status === 'completed' ? analysis.result : null;
   const dynamics = result?.dynamics;
   const text = { color: theme.text.secondary, fontSize: theme.fontSize[13], lineHeight: theme.lineHeight[20] };
+  if (isExternalRotationAnalysis(analysis)) return null;
   if (result?.versions.protocol === COMFORT_CAPTURE_PROTOCOL) {
-    const observed = result.observed_motion;
-    const attempts = result.attempts ?? [];
+    const observed = result.observed_motion as ObservedMotion | undefined;
+    const attempts = (result.attempts ?? []) as MotionAttempt[];
     return <View style={{ gap: theme.space[8], marginTop: theme.space[12] }}>
       <Text style={{ color: theme.text.primary, fontWeight: theme.fontWeight[600] }}>관찰된 움직임</Text>
       <Text style={{ ...text, color: theme.text.primary }}>

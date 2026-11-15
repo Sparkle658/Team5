@@ -33,8 +33,12 @@ def analyze_video(video_path: Path, output_dir: Path, side: Literal["left", "rig
     protocol = resolve_protocol(movement_id, capture_protocol)
     # Front view: the arm moves in the image plane, so the camera-vertical arm angle is the
     # abduction angle. Side-of-chest markers are not visible from the front.
-    if movement_id == "shoulder_abduction" and reference_mode != "none":
-        raise ValueError("팔 옆으로 들기는 표식 없이 정면에서 촬영합니다.")
+    if movement_id in ("shoulder_abduction", "shoulder_external_rotation") and reference_mode != "none":
+        raise ValueError("정면 동작은 흉곽 표식 없이 촬영합니다.")
+    if movement_id == "shoulder_external_rotation":
+        from analysis.external_rotation import analyze_external_rotation_video
+        return analyze_external_rotation_video(video_path, output_dir, side, facing_direction,
+                                                progress=progress, estimator=estimator)
     info = inspect_video(video_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     estimator = estimator if estimator is not None else PoseEstimator()
@@ -190,7 +194,8 @@ def main() -> None:
     parser.add_argument("--facing-direction", choices=("left", "right"), required=True)
     parser.add_argument("--reference-mode", choices=("none", "aruco_pair"), default="none")
     parser.add_argument("--movement", choices=tuple(MOVEMENT_PROTOCOLS), default="shoulder_flexion")
-    parser.add_argument("--capture-protocol", choices=(RAISED_FLEXION_PROTOCOL, COMFORT_FLEXION_PROTOCOL), default=None)
+    parser.add_argument("--capture-protocol", choices=(RAISED_FLEXION_PROTOCOL, COMFORT_FLEXION_PROTOCOL,
+                                                     MOVEMENT_PROTOCOLS["shoulder_external_rotation"]), default=None)
     args = parser.parse_args()
     result = analyze_video(args.video, args.output, args.side, args.facing_direction,
                            reference_mode=args.reference_mode, movement_id=args.movement,

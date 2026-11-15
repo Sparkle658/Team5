@@ -75,14 +75,14 @@ class LoginResponse(Contract):
     expires_at: str
 
 
-MovementId = Literal["shoulder_flexion", "shoulder_abduction"]
+MovementId = Literal["shoulder_flexion", "shoulder_abduction", "shoulder_external_rotation"]
 
 
 class CaptureSetup(Contract):
     # Missing in setups saved before abduction existed; those were all side-view flexion.
     movement_id: MovementId = "shoulder_flexion"
     # Omitted for legacy captures and gallery videos: never infer it from app version.
-    capture_protocol: Literal["upper-body-side-raised-v1", "upper-body-side-comfort-v1"] | None = None
+    capture_protocol: Literal["upper-body-side-raised-v1", "upper-body-side-comfort-v1", "upper-body-front-external-rotation-v1"] | None = None
     side: Literal["left", "right"]
     facing_direction: Literal["left", "right"]
     reference_mode: Literal["none", "aruco_pair"] = "none"
@@ -95,17 +95,23 @@ class CaptureSetup(Contract):
     # recording). Arm angles use the screen vertical, so roll adds directly to them.
     device_roll_deg: float | None = Field(default=None, ge=0, le=90)
     device_roll_range_deg: float | None = Field(default=None, ge=0, le=180)
+    # Acquisition metadata is unknown for old/gallery videos unless explicitly supplied.
+    camera_facing: Literal["front", "back"] | None = None
+    video_mirrored: bool | None = Field(default=None, strict=True)
+    # Patient confirmation only; this is not automated pose verification.
+    external_rotation_setup_confirmed: bool = Field(default=False, strict=True)
     lighting: str = Field(default="", max_length=200)
     clothing: str = Field(default="", max_length=200)
     notes: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
-    def abduction_is_marker_free(self):
+    def validate_movement_protocol(self):
         # Thorax markers sit on the side of the chest and are not visible from the front.
-        if self.movement_id == "shoulder_abduction" and self.reference_mode != "none":
-            raise ValueError("팔 옆으로 들기는 표식 없이 정면에서 촬영합니다.")
-        if self.movement_id != "shoulder_flexion" and self.capture_protocol is not None:
-            raise ValueError("해당 촬영 프로토콜은 팔 앞으로 들기에만 사용할 수 있습니다.")
+        if self.movement_id in ("shoulder_abduction", "shoulder_external_rotation") and self.reference_mode != "none":
+            raise ValueError("정면 동작은 흉곽 표식 없이 촬영합니다.")
+        if self.capture_protocol is not None:
+            from analysis.protocols import resolve_protocol
+            resolve_protocol(self.movement_id, self.capture_protocol)
         return self
 
 
@@ -246,7 +252,7 @@ class MetricResult(Contract):
     baseline: float | None
     change: float | None
     unit: Literal["deg", "ratio"] = "deg"
-    reference: Literal["thorax_surface_marker_axis", "camera_vertical", "upperarm_forearm"] | None = None
+    reference: Literal["thorax_surface_marker_axis", "camera_vertical", "upperarm_forearm", "contralateral_forearm_projection"] | None = None
     quality: MetricQuality
 
 
@@ -258,6 +264,7 @@ class AnalysisMetrics(Contract):
     arm_elevation_deg: MetricResult | None = None
     elbow_angle_deg: MetricResult | None = None
     shoulder_rise_ratio: MetricResult | None = None
+    external_rotation_deg: MetricResult | None = None
 
 
 class HealthResponse(Contract):
@@ -332,11 +339,19 @@ class PainOnsetObservation(Contract):
     analysis_id: Identifier | None
     time_s: float = Field(ge=0, le=60)
     frame_time_s: float | None = Field(default=None, ge=0)
-    angle_deg: float | None = Field(default=None, ge=0, le=180)
-    angle_reference: Literal["camera_vertical"] = "camera_vertical"
+    angle_deg: float | None = Field(default=None, ge=-90, le=180)
+    angle_reference: Literal["camera_vertical", "external_rotation_2d"] = "camera_vertical"
     status: Literal["available", "unavailable"]
     reason: str | None = None
     sampling_delta_s: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def angle_matches_reference(self):
+        if self.angle_deg is not None:
+            lower, upper = (-90, 90) if self.angle_reference == "external_rotation_2d" else (0, 180)
+            if not lower <= self.angle_deg <= upper:
+                raise ValueError("각도가 해당 측정 기준의 범위를 벗어났습니다.")
+        return self
 
 
 class SessionResponse(Contract):

@@ -10,18 +10,22 @@ import { errorMessage, getSession, listSessions, mediaUrl, patchSession, query, 
 import type { Session } from '../lib/types';
 import { AnalysisCards, Button, Card, Chip, ErrorText, Field, Page, VideoPreview, metricLabels, number, styles } from '../components/ui';
 import { regionLabel } from '../body-chart-data';
+import { armMetricKey, metricLabel, shownMetricKeys } from '../lib/measurement-display';
+import { metricValue } from '../lib/session-data';
 function date(iso: string) { return new Date(iso).toLocaleString('ko-KR'); }
 function RecordCard({ item }: { item: Session }) { return <Pressable accessibilityRole="button" onPress={() => router.push(`/records/${item.id}`)}>
 <Card>
 <Text style={styles.heading}>{date(item.captured_at)}</Text>
-<Text style={styles.text}>팔 앞으로 들기 · {item.setup.side === 'left' ? '왼팔' : '오른팔'}</Text>
-<Text style={styles.muted}>팔–몸통 {number(item.analysis?.result?.metrics.arm_trunk_angle_deg?.value)} · 동작 중 어깨 통증 {item.symptoms.pain_during ?? '미입력'}</Text>
+<Text style={styles.text}>{item.movement_id === 'shoulder_external_rotation' ? '팔 바깥으로 돌리기' : item.movement_id === 'shoulder_abduction' ? '팔 옆으로 들기' : '팔 앞으로 들기'} · {item.setup.side === 'left' ? '왼팔' : '오른팔'}</Text>
+<Text style={styles.muted}>{metricLabel(armMetricKey(item), item.analysis)} {number(metricValue(item, armMetricKey(item)))} · 동작 중 어깨 통증 {item.symptoms.pain_during ?? '미입력'}</Text>
 <Text style={{ color: theme.action.primary }}>{item.analysis?.status === 'completed' ? '결과 보기' : item.analysis?.status === 'failed' ? '분석 실패 · 증상 기록 보기' : item.analysis ? '분석 진행 상태 보기' : '증상 기록 보기'} →</Text>
 </Card>
 </Pressable>; }
 function Trends({ items }: { items: Session[] }) {
-  const [metric, setMetric] = useState('arm_trunk_angle_deg'); const [width, setWidth] = useState(0);
+  const [selectedMetric, setMetric] = useState(''); const [width, setWidth] = useState(0);
   const reference = items.find(item => item.analysis?.status === 'completed');
+  const availableKeys = [...shownMetricKeys(Object.keys(metricLabels), reference?.analysis), 'pain'];
+  const metric = availableKeys.includes(selectedMetric) ? selectedMetric : armMetricKey(reference);
   const comparable = reference ? items.filter(item => item.comparison_key === reference.comparison_key).slice().reverse() : [];
   const points = comparable.map(item => ({ item, value: metric === 'pain' ? item.symptoms.pain_during : item.analysis?.result?.metrics[metric]?.value ?? null }));
   const finite = points.flatMap(p => p.value === null ? [] : [p.value]);
@@ -36,7 +40,7 @@ function Trends({ items }: { items: Session[] }) {
   const y = (value: number) => 145 - ((value - min) / (max - min || 1)) * 120;
   const segments: string[][] = [[]]; points.forEach((point, i) => { if (point.value === null) segments.push([]); else segments[segments.length - 1].push(`${x(i)},${y(point.value)}`); });
   return <Card title="같은 조건의 기록 추이">
-<View style={styles.row}>{Object.entries({ ...metricLabels, pain: '동작 중 통증' }).map(([key, label]) => <Chip key={key} label={label} active={metric === key} onPress={() => setMetric(key)} />)}</View>
+<View style={styles.row}>{Object.entries({ ...metricLabels, pain: '동작 중 통증' }).filter(([key]) => availableKeys.includes(key)).map(([key, label]) => <Chip key={key} label={label} active={metric === key} onPress={() => setMetric(key)} />)}</View>
     {!points.length ? <Text style={styles.muted}>분석이 완료된 기록이 쌓이면 추이를 표시해요.</Text> : <>
 <View onLayout={e => setWidth(e.nativeEvent.layout.width)}>{width > 0 && <Svg width={width} height={165}>
 <Line x1={35} y1={145} x2={width - 10} y2={145} stroke={theme.border.divider} />{segments.filter(segment => segment.length > 1).map((segment, i) => <Polyline key={i} points={segment.join(' ')} fill="none" stroke={theme.data.trend.legacy} strokeWidth={2.5} />)}{points.map((point, i) => point.value === null ? null : <Circle key={point.item.id} cx={x(i)} cy={y(point.value)} r={4} fill={theme.data.trend.legacy} />)}</Svg>}</View>

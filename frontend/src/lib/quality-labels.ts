@@ -1,4 +1,19 @@
 const reasons: Record<string, string> = {
+  external_rotation_geometry_too_small: '반대 팔의 기준 길이가 너무 작아 외회전각을 계산하지 못함',
+  external_rotation_projection_out_of_domain: '두 팔 길이의 투영 비율이 계산 범위를 벗어남',
+  external_rotation_forearm_not_horizontal: '측정하는 아래팔이 수평을 벗어남',
+  external_rotation_reference_arm_not_hanging: '기준으로 쓰는 반대 팔을 아래로 내린 자세가 확인되지 않음',
+  external_rotation_upperarm_not_at_side: '위팔이 몸통 옆에서 떨어짐',
+  external_rotation_shoulders_or_camera_tilted: '어깨선 또는 카메라의 기울기가 큼',
+  external_rotation_front_view_not_established: '정면 촬영 조건이 충분히 확인되지 않음',
+  external_rotation_tracking_gap: '외회전 중 관절 검출이 끊김',
+  external_rotation_invalid_frame_in_attempt: '반복 중 자세나 관절 검출 조건을 만족하지 못한 구간이 있음',
+  external_rotation_return_not_observed: '처음 자세로 돌아오는 구간이 없어 부분 동작으로 기록함',
+  external_rotation_no_completed_repetitions: '유효하게 완료한 외회전 반복이 없음',
+  external_rotation_fewer_than_three_repetitions: '유효한 외회전 반복이 3회 미만이어서 문헌 기준과 비교하지 않음',
+  external_rotation_setup_not_confirmed: '외회전 시작 자세의 사용자 확인 기록이 없음',
+  external_rotation_camera_metadata_missing: '촬영 카메라·좌우 반전 정보가 확인되지 않음',
+  not_applicable: '이 동작에서 계산하지 않는 지표',
   tracking_lost: '분석 대상 추적 소실',
   multiple_people: '여러 사람이 보여 분석 대상이 불명확함',
   person_missing: '사람이 검출되지 않은 구간 있음',
@@ -95,10 +110,17 @@ const optionalComfortReasons = new Set(['baseline_missing_or_not_still', 'raised
 export function captureBlockers(reasons: string[], { markerFree = false, captureProtocol }: { markerFree?: boolean; captureProtocol?: string | null } = {}): CaptureBlocker[] {
   // Without markers, thorax-relative metrics are skipped by design, not by a capture problem.
   const comfort = captureProtocol === 'upper-body-side-comfort-v1';
+  const externalRotation = captureProtocol === 'upper-body-front-external-rotation-v1';
   const relevant = reasons.filter(reason => !retainedMotionReasons.has(reason)
+    && !(externalRotation && ['external_rotation_return_not_observed', 'external_rotation_fewer_than_three_repetitions', 'external_rotation_no_completed_repetitions'].includes(reason))
     && !(comfort && optionalComfortReasons.has(reason))
     && !(markerFree && (reason === 'reference_mode_none' || reason.startsWith('thorax_') || reason.includes('marker'))));
-  const found = blockerRules.filter(([, matches]) => relevant.some(matches)).map(([blocker]) => blocker);
+  const found = blockerRules.filter(([, matches]) => relevant.some(matches)).map(([blocker]) => {
+    if (externalRotation && blocker.id === 'occluded') return { ...blocker, action: '카메라를 정면으로 마주 보고, 양쪽 어깨·팔꿈치·손목이 몸이나 옷에 가려지지 않게 해 주세요.' };
+    if (externalRotation && blocker.id === 'out_of_frame') return { ...blocker, action: '한 걸음 뒤로 물러나 머리부터 골반까지, 바깥으로 돌린 손과 반대 손이 화면 안에 있게 해 주세요.' };
+    return blocker;
+  });
+  if (externalRotation && relevant.some(reason => reason.startsWith('external_rotation_'))) found.push({ id: 'external_rotation_setup', title: '외회전 촬영 자세를 확인해 주세요', action: '휴대폰을 팔꿈치 높이에 고정하고 정면을 유지해 주세요. 측정 팔꿈치는 90°로 옆구리에 붙이고 반대 팔은 아래로 내려 주세요.' });
   return found.length || !relevant.length ? found : [genericBlocker];
 }
 
@@ -107,7 +129,9 @@ export function qualityReason(reason: string) {
   for (const [suffix, description] of Object.entries(suffixes)) {
     if (reason.endsWith(suffix)) {
       const part = reason.slice(0, -suffix.length);
-      return `${parts[part] || '신체 부위'}: ${description}`;
+      const side = part.startsWith('left_') ? '왼쪽 ' : part.startsWith('right_') ? '오른쪽 ' : '';
+      const name = part.replace(/^(left|right)_/, '');
+      return `${side}${parts[name] || '신체 부위'}: ${description}`;
     }
   }
   return '이 구간의 분석에 제한이 있어요. 상세 분석 기록을 확인해 주세요.';

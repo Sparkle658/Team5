@@ -3,9 +3,10 @@ import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg
 import { StyleSheet, View } from 'react-native';
 import type { CaptureReferenceMode } from '../lib/capture-protocol';
 
-type Props = { facing?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; view?: 'side' | 'front'; side?: 'left' | 'right' };
+type Props = { facing?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; view?: 'side' | 'front' | 'external_rotation'; side?: 'left' | 'right' };
 
 export function FramingGuide({ facing = 'right', referenceMode = 'none', view = 'side', side = 'right' }: Props) {
+  if (view === 'external_rotation') return <ExternalRotationGuide side={side} />;
   if (view === 'front') return <FrontGuide side={side} />;
   const flip = facing === 'left';
   const x = (n: number) => flip ? 100 - n : n;
@@ -28,6 +29,30 @@ export function FramingGuide({ facing = 'right', referenceMode = 'none', view = 
       <SvgText x="50" y="17" textAnchor="middle" fill={theme.camera.text} fontSize="4">손끝까지 여백 안에</SvgText>
       <SvgText x={x(56)} y="85" textAnchor="middle" fill={theme.camera.text} fontSize="4">어깨 높이</SvgText>
       <SvgText x={x(35)} y="125" textAnchor="middle" fill={theme.camera.text} fontSize="4">아래 갈비뼈까지</SvgText>
+      <SvgText x="50" y="162" textAnchor="middle" fill={theme.camera.text} fontSize="3.4">정적 구도 안내 · 실시간 인식 아님</SvgText>
+    </Svg>
+  </View>;
+}
+
+/** A fixed framing illustration, never presented as pose detection or a measured angle. */
+function ExternalRotationGuide({ side }: { side: 'left' | 'right' }) {
+  const dir = side === 'left' ? 1 : -1;
+  const x = (offset: number) => 50 + offset * dir;
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <Svg width="100%" height="100%" viewBox="0 0 100 177.78" preserveAspectRatio="none">
+      <Rect x="5" y="8.9" width="90" height="160" rx="2" fill="none" stroke={theme.camera.guide} strokeWidth="0.5" strokeDasharray="2 2" />
+      <Circle cx="50" cy="40" r="7" fill="none" stroke={theme.camera.guide} strokeWidth="0.8" />
+      <Line x1="50" x2="50" y1="47" y2="57" stroke={theme.camera.guide} strokeWidth="0.8" />
+      <Line x1="35" x2="65" y1="60" y2="60" stroke={theme.camera.guide} strokeWidth="0.8" />
+      <Path d="M 38 63 L 39 119 L 61 119 L 62 63" fill="none" stroke={theme.camera.guide} strokeWidth="0.6" />
+      <Line x1={x(-15)} x2={x(-18)} y1="60" y2="91" stroke={theme.camera.guide} strokeWidth="0.8" />
+      <Line x1={x(-18)} x2={x(-18)} y1="91" y2="121" stroke={theme.camera.guide} strokeWidth="0.8" />
+      <Line x1={x(15)} x2={x(18)} y1="60" y2="91" stroke={theme.camera.guide} strokeWidth="0.8" />
+      <Circle cx={x(18)} cy="91" r="2" fill={theme.camera.guide} />
+      <Line x1={x(18)} x2={x(38)} y1="91" y2="91" stroke={theme.camera.guideReference} strokeWidth="0.8" strokeDasharray="2 2" />
+      <SvgText x="50" y="17" textAnchor="middle" fill={theme.camera.text} fontSize="4">머리부터 골반까지</SvgText>
+      <SvgText x="50" y="132" textAnchor="middle" fill={theme.camera.text} fontSize="4">팔꿈치 위치 유지 · 반대 팔은 아래로</SvgText>
+      <SvgText x="50" y="145" textAnchor="middle" fill={theme.camera.text} fontSize="4">렌즈는 팔꿈치 높이 · 정면 촬영</SvgText>
       <SvgText x="50" y="162" textAnchor="middle" fill={theme.camera.text} fontSize="3.4">정적 구도 안내 · 실시간 인식 아님</SvgText>
     </Svg>
   </View>;

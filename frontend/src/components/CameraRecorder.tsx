@@ -10,24 +10,25 @@ import { FramingGuide } from './FramingGuide';
 import { LevelIndicator } from './LevelIndicator';
 import { CaptureInstructions } from './CaptureInstructions';
 import { containFrame } from '../lib/recording-helpers';
-import { CAPTURE_PROTOCOL, isFrontView, movementCopy, type CaptureReferenceMode } from '../lib/capture-protocol';
+import { CAPTURE_PROTOCOL, EXTERNAL_ROTATION_REPETITIONS, isExternalRotation, isFrontView, movementCopy, type CaptureReferenceMode } from '../lib/capture-protocol';
 import type { DeviceCapture } from '../lib/device-level';
 import { useDeviceLevel } from '../lib/useDeviceLevel';
 
 const CUE_TIMEOUT_MS = 5000;
 
 // device: phone roll measured while recording. side_view_confirmed: only the abduction checklist sets it.
-export type RecordingTimes = { startedAt: string; endedAt: string; device?: DeviceCapture; side_view_confirmed?: boolean };
+export type RecordingTimes = { startedAt: string; endedAt: string; device?: DeviceCapture; side_view_confirmed?: boolean; external_rotation_setup_confirmed?: boolean };
 type Props = { visible: boolean; movementId?: string; side?: 'left' | 'right'; facingDirection?: 'left' | 'right'; referenceMode?: CaptureReferenceMode; onClose: () => void; onRecorded: (uri: string, interrupted?: boolean, times?: RecordingTimes) => void };
 export default function CameraRecorder(props: Props) {
   if (!props.visible) return null;
-  if (props.movementId !== 'shoulder_abduction') return <GuidedFlexionRecorder side={props.side} onClose={props.onClose} onRecorded={props.onRecorded} />;
+  if (!isFrontView(props.movementId)) return <GuidedFlexionRecorder side={props.side} onClose={props.onClose} onRecorded={props.onRecorded} />;
   return <LegacyCameraRecorder {...props} />;
 }
 
 function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirection, referenceMode = 'none', onClose, onRecorded }: Props) {
   const copy = movementCopy(movementId);
   const frontView = isFrontView(movementId);
+  const externalRotation = isExternalRotation(movementId);
   const [localFacingDirection, setLocalFacingDirection] = useState<'left' | 'right'>('right');
   const guideDirection = facingDirection ?? localFacingDirection;
   const camera = useRef<CameraView>(null);
@@ -54,6 +55,8 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
   const level = useDeviceLevel(visible && !!permission?.granted);
   // The motion sensor cannot tell which way the person faces, so placement stays a checklist item.
   const [viewConfirmed, setViewConfirmed] = useState(false);
+  const [postureConfirmed, setPostureConfirmed] = useState(false);
+  const [currentCue, setCurrentCue] = useState('');
 
   const clearTimers = () => {
     // Invalidates any cue sequence still awaiting speech, so it cannot resume in a later recording.
@@ -139,7 +142,8 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
       const device = level.stopSampling();
       if (!cancel.current && result?.uri) {
         clearTimers();
-        recordedHandler.current(result.uri, interrupted.current, { startedAt, endedAt, device, side_view_confirmed: viewConfirmed });
+        recordedHandler.current(result.uri, interrupted.current, { startedAt, endedAt, device, side_view_confirmed: viewConfirmed,
+          ...(externalRotation ? { external_rotation_setup_confirmed: viewConfirmed && postureConfirmed } : {}) });
       }
     } catch (e) {
       if (!cancel.current) {
@@ -155,7 +159,7 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
   };
 
   const begin = () => {
-    if (active.current || !ready || !viewConfirmed) return;
+    if (active.current || !ready || !viewConfirmed || (externalRotation && !postureConfirmed)) return;
     active.current = true;
     cancel.current = false;
     interrupted.current = false;
@@ -163,7 +167,7 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
     setCountdown(CAPTURE_PROTOCOL.setupSeconds);
     setStage('countdown');
     stageRef.current = 'countdown';
-    say(frontView ? '10초 뒤 촬영합니다. 카메라를 정면으로 마주 보고 서 주세요.' : '10초 뒤 촬영합니다. 측정할 팔이 카메라 쪽으로 오게 옆으로 서 주세요.');
+    say(externalRotation ? '10초 뒤 촬영합니다. 측정할 팔꿈치를 굽혀 옆구리에 붙이고, 반대 팔은 내려 주세요.' : frontView ? '10초 뒤 촬영합니다. 카메라를 정면으로 마주 보고 서 주세요.' : '10초 뒤 촬영합니다. 측정할 팔이 카메라 쪽으로 오게 옆으로 서 주세요.');
     for (let n = 1; n <= CAPTURE_PROTOCOL.setupSeconds; n++) {
       timers.current.push(setTimeout(() => {
         if (cancel.current) return;
@@ -201,13 +205,36 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
   const runMovementCues = async () => {
     const run = cueRun.current;
     const live = () => run === cueRun.current && !cancel.current && !interrupted.current;
-    await sayAndWait(`촬영을 시작합니다. 팔을 내리고 ${CAPTURE_PROTOCOL.baselineSeconds}초간 정지해 주세요.`);
+    const baselineCue = externalRotation ? '촬영을 시작합니다. 준비한 자세로 정지해 주세요.' : `촬영을 시작합니다. 팔을 내리고 ${CAPTURE_PROTOCOL.baselineSeconds}초간 정지해 주세요.`;
+    setCurrentCue(externalRotation ? '팔꿈치 90° · 반대 팔은 아래로 · 시작 자세 정지' : '팔을 내리고 편하게 정지');
+    await sayAndWait(baselineCue);
     if (!live()) return;
     await wait(CAPTURE_PROTOCOL.cueGapSeconds * 1000);
     if (!live()) return;
     await waitForBaseline();
     if (!live()) return;
     setMoving(true);
+    if (externalRotation) {
+      // These are collection timings, not thresholds for disease or repetition validity.
+      for (let i = 0; i < EXTERNAL_ROTATION_REPETITIONS; i++) {
+        for (const cue of [
+          { text: '바깥으로 돌려 주세요.', label: '팔꿈치를 붙이고 바깥으로', seconds: 2 },
+          { text: '잠깐 멈추세요.', label: '가능한 끝 자세에서 멈춤', seconds: 1 },
+          { text: '처음 자세로 돌아오세요.', label: '처음 자세로 돌아오기', seconds: 2 },
+        ]) {
+          if (!live()) return;
+          setCurrentCue(`${i + 1}/${EXTERNAL_ROTATION_REPETITIONS}회 안내 · ${cue.label}`);
+          await sayAndWait(cue.text);
+          if (!live()) return;
+          await wait(cue.seconds * 1000);
+        }
+      }
+      if (!live()) return;
+      setCurrentCue('촬영을 마무리하고 있어요');
+      await sayAndWait('촬영이 끝났어요.');
+      if (live()) finish(false);
+      return;
+    }
     for (let i = 0; i < CAPTURE_PROTOCOL.targetRepetitions; i++) {
       for (const text of [copy.raise, copy.lower]) {
         if (!live()) return;
@@ -233,18 +260,18 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
   const frame = containFrame(size.width, size.height, 9, 16);
   const width = frame.width;
   const viewLabel = frontView ? '카메라를 정면으로 마주 보고 섰어요' : `측정할 ${side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽으로 보이게 옆으로 섰어요`;
-  const canStart = ready && viewConfirmed;
+  const canStart = ready && viewConfirmed && (!externalRotation || postureConfirmed);
   return <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { finish(true); onClose(); }}>
     {/* A native modal measures insets in its own window, not the screen beneath it. */}
     <SafeAreaProvider>
     <SafeAreaView style={s.screen}>
       {visible && <StatusBar style="light" />}
       <View style={s.header}><Pressable accessibilityRole="button" accessibilityLabel="카메라 닫기" style={s.closeButton} onPress={() => { finish(true); onClose(); }}><Text style={s.close}>닫기</Text></Pressable><Text accessibilityRole="header" style={s.title}>{copy.title}</Text></View>
-      {!permission?.granted ? <ScrollView contentContainerStyle={s.permission}><Text style={s.text}>후면 카메라 사용을 허용해 주세요. 영상에는 음성을 녹음하지 않아요.</Text><Pressable style={s.button} onPress={() => permission?.canAskAgain === false ? Linking.openSettings() : requestPermission()}><Text style={s.buttonText}>카메라 권한 허용</Text></Pressable></ScrollView> : <>
+      {!permission?.granted ? <ScrollView contentContainerStyle={s.permission}><Text style={s.text}>{externalRotation ? '전면' : '후면'} 카메라 사용을 허용해 주세요. 영상에는 음성을 녹음하지 않아요.</Text><Pressable style={s.button} onPress={() => permission?.canAskAgain === false ? Linking.openSettings() : requestPermission()}><Text style={s.buttonText}>카메라 권한 허용</Text></Pressable></ScrollView> : <>
         <View style={s.previewSpace} onLayout={e => setSize(e.nativeEvent.layout)}>
           {visible && width > 0 && <View style={{ width, height: frame.height, overflow: 'hidden' }}>
-            <CameraView ref={camera} style={StyleSheet.absoluteFill} facing="back" mirror={false} mode="video" mute zoom={0} selectedLens={Platform.OS === 'ios' ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined} ratio="16:9" videoQuality="1080p" videoStabilizationMode="off" onCameraReady={() => setReady(true)} onMountError={e => { setReady(false); setError(e.message); }} onRecordingProgress={recordingProgress} />
-            <FramingGuide facing={guideDirection} referenceMode={referenceMode} view={frontView ? 'front' : 'side'} side={side} />
+            <CameraView ref={camera} style={StyleSheet.absoluteFill} facing={externalRotation ? 'front' : 'back'} mirror={false} mode="video" mute zoom={0} selectedLens={Platform.OS === 'ios' && !externalRotation ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined} ratio="16:9" videoQuality="1080p" videoStabilizationMode="off" onCameraReady={() => setReady(true)} onMountError={e => { setReady(false); setError(e.message); }} onRecordingProgress={recordingProgress} />
+            <FramingGuide facing={guideDirection} referenceMode={referenceMode} view={externalRotation ? 'external_rotation' : frontView ? 'front' : 'side'} side={side} />
             {stage === 'countdown' && <View style={s.counter}><Text style={s.counterText}>{countdown}</Text></View>}
             <LevelIndicator tilt={level.tilt} unavailable={level.unavailable} />
           </View>}
@@ -265,8 +292,12 @@ function LegacyCameraRecorder({ visible, movementId, side = 'right', facingDirec
             <View style={[s.checkBox, viewConfirmed && s.checkBoxOn]}>{viewConfirmed && <Text style={s.checkMark}>✓</Text>}</View>
             <Text style={[s.text, s.flex1]}>{viewLabel}</Text>
           </Pressable>}
-          {stage !== 'ready' && <Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${!moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : `${countdown}초 후 촬영 시작 · 고개를 돌려 화면을 보지 마세요`}</Text>}
-          <Pressable disabled={!canStart && stage === 'ready'} style={[s.button, !canStart && stage === 'ready' && { opacity: 0.4 }]} onPress={stage === 'recording' ? () => finish(false) : stage === 'countdown' ? () => finish(true) : begin}><Text style={s.buttonText}>{stage === 'recording' ? '촬영 종료' : stage === 'countdown' ? '준비 취소' : !viewConfirmed ? '위 항목을 확인해 주세요' : `${CAPTURE_PROTOCOL.setupSeconds}초 후 촬영 시작`}</Text></Pressable>
+          {stage === 'ready' && externalRotation && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: postureConfirmed }} onPress={() => setPostureConfirmed(value => !value)} style={s.checkRow}>
+            <View style={[s.checkBox, postureConfirmed && s.checkBoxOn]}>{postureConfirmed && <Text style={s.checkMark}>✓</Text>}</View>
+            <Text style={[s.text, s.flex1]}>팔꿈치 90°·엄지 위·반대 팔 내리기를 직접 확인했어요</Text>
+          </Pressable>}
+          {stage !== 'ready' && <Text style={s.text}>{stage === 'recording' ? `${seconds}초 / 최대 ${CAPTURE_PROTOCOL.maxRecordingSeconds}초 · ${externalRotation ? currentCue : !moving ? '팔을 내리고 편하게 정지' : '음성에 맞춰 천천히 올리기·내리기, 5회 목표'}` : `${countdown}초 후 촬영 시작 · 몸통은 정면을 유지해 주세요`}</Text>}
+          <Pressable disabled={!canStart && stage === 'ready'} style={[s.button, !canStart && stage === 'ready' && { opacity: 0.4 }]} onPress={stage === 'recording' ? () => finish(false) : stage === 'countdown' ? () => finish(true) : begin}><Text style={s.buttonText}>{stage === 'recording' ? '촬영 종료' : stage === 'countdown' ? '준비 취소' : !canStart ? '위 항목을 확인해 주세요' : `${CAPTURE_PROTOCOL.setupSeconds}초 후 촬영 시작`}</Text></Pressable>
         </View>
       </>}
     </SafeAreaView>

@@ -8,6 +8,13 @@ export const painPhaseOptions = [
   { value: 'none', label: '통증 없었음' },
 ] as const;
 
+export function painPhaseOptionsFor(movementId?: string) {
+  const labels: Record<string, string> = { raising: '바깥으로 돌릴 때', top: '가장 바깥 지점', lowering: '돌아올 때' };
+  return movementId === 'shoulder_external_rotation'
+    ? painPhaseOptions.map(option => ({ ...option, label: labels[option.value] ?? option.label }))
+    : painPhaseOptions;
+}
+
 export const painDurationOptions = [
   { value: 'none', label: '동작 후 통증 없음' },
   { value: 'under_1_min', label: '1분 미만' },

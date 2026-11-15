@@ -14,7 +14,10 @@ PROTOCOL_VERSION = "upper-body-side-v2"
 MOVEMENT_ID = "shoulder_flexion"
 ABDUCTION_ID = "shoulder_abduction"
 ABDUCTION_PROTOCOL_VERSION = "upper-body-front-abduction-v1"
-PROTOCOL_VERSIONS = {MOVEMENT_ID: PROTOCOL_VERSION, ABDUCTION_ID: ABDUCTION_PROTOCOL_VERSION}
+EXTERNAL_ROTATION_ID = "shoulder_external_rotation"
+EXTERNAL_ROTATION_PROTOCOL_VERSION = "upper-body-front-external-rotation-v1"
+PROTOCOL_VERSIONS = {MOVEMENT_ID: PROTOCOL_VERSION, ABDUCTION_ID: ABDUCTION_PROTOCOL_VERSION,
+                     EXTERNAL_ROTATION_ID: EXTERNAL_ROTATION_PROTOCOL_VERSION}
 
 
 def movement_catalog() -> dict:
@@ -50,7 +53,17 @@ def movement_catalog() -> dict:
                  "팔을 들 때 몸을 반대쪽으로 기울이거나 어깨를 으쓱하지 않도록 평소처럼 움직이세요. 시선은 정면을 유지하세요.",
                  "촬영 뒤 미리보기에서 첫 3초 정지·전체 팔 궤적·영상 흔들림을 확인하세요. 잘린 영상은 다시 촬영하세요.",
              ]},
-            {"id": "neck_rotation", "name": "목 돌리기", "enabled": False},
+            {"id": EXTERNAL_ROTATION_ID, "name": "팔 바깥으로 돌리기", "enabled": True,
+             "protocol_version": EXTERNAL_ROTATION_PROTOCOL_VERSION,
+             "description": "서서 수행한 능동 외회전의 반복별 최대각과 평균을 정면 영상으로 추정합니다. 문헌의 59.1°는 스마트폰 진단 성능 검증 전 연구 참고값입니다.",
+             "instructions": [
+                 "전면 기본 카메라를 팔꿈치 높이 부근에 수평으로 고정하세요. 약 2m 앞에서 양어깨·팔꿈치·손목·골반과 손의 전체 이동 경로가 보이게 서세요.",
+                 "검사할 위팔은 몸통 옆에 붙이고 팔꿈치를 90° 굽혀 아래팔이 앞을 향하게 하세요. 엄지는 위로, 반대 팔은 자연스럽게 아래로 내리세요.",
+                 "촬영 전 옆모습으로 팔꿈치 자세를 확인하고 다시 정면으로 서세요. 이 확인은 실제 촬영 중 자세의 자동 검증을 뜻하지 않습니다.",
+                 "처음 3초는 시작 자세로 정지하세요. 팔꿈치와 몸통을 유지하며 손을 바깥쪽으로 천천히 돌린 뒤 가능한 지점에서 잠시 멈추고 돌아오세요. 3회 안내합니다.",
+                 "몸통을 돌리거나 팔꿈치를 옆으로 벌리지 마세요. 중립 자세가 어렵다면 억지로 맞추지 말고 가능한 시작 자세를 기록하세요.",
+                 "손목·팔꿈치 가림, 반대 팔 움직임, 몸통 회전은 측정 제한으로 남습니다. 불편해 중단한 경우 촬영 후 이유와 통증을 기록하세요.",
+             ]},
         ],
         "limits": {"max_bytes": MAX_BYTES, "max_duration_seconds": MAX_DURATION, "max_dimension": 4096,
                    "extensions": ["mp4", "mov", "m4v"], "codecs": ["h264", "hevc"]},

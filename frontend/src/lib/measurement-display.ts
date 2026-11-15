@@ -1,6 +1,7 @@
 import type { Analysis, Session } from './types';
 
 export const metricNames: Record<string, string> = {
+  external_rotation_deg: '능동 외회전각 · 반복 최대각 평균',
   arm_trunk_angle_deg: '팔–몸통 각도',
   trunk_tilt_deg: '몸통 전체 기울기',
   head_trunk_angle_deg: '머리–몸통 상대 기울기',
@@ -9,12 +10,18 @@ export const metricNames: Record<string, string> = {
   shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
 };
 
+export function isExternalRotationAnalysis(analysis?: Analysis | null): boolean {
+  return analysis?.result?.versions.metric === 'external-rotation-2d-v1'
+    || analysis?.result?.versions.protocol === 'upper-body-front-external-rotation-v1';
+}
+
 export function isUpperBodyMetric(version?: string): boolean {
   return version === 'upper-body-2d-v2' || version === 'upper-body-2d-raised-raw-v1' || version === 'upper-body-2d-comfort-raw-v1';
 }
 
 /** Select by measurement definition, never replace a failed relative angle with a global angle. */
 export function armMetricKey(record?: Session | null): string {
+  if (isExternalRotationAnalysis(record?.analysis) || record?.movement_id === 'shoulder_external_rotation' || record?.setup.movement_id === 'shoulder_external_rotation') return 'external_rotation_deg';
   const result = record?.analysis?.result;
   return isUpperBodyMetric(result?.versions.metric) && (result?.reference_mode ?? record?.setup.reference_mode ?? 'none') === 'none'
     ? 'arm_elevation_deg' : 'arm_trunk_angle_deg';
@@ -32,7 +39,9 @@ export function isMarkerFree(analysis?: Analysis | null, referenceMode?: string)
 
 /** Hide marker-only metrics for marker-free recordings instead of listing them as unavailable. */
 export function shownMetricKeys(keys: string[], analysis?: Analysis | null, referenceMode?: string): string[] {
-  return isMarkerFree(analysis, referenceMode) ? keys.filter(key => !THORAX_METRIC_KEYS.includes(key)) : keys;
+  if (isExternalRotationAnalysis(analysis)) return keys.filter(key => key === 'external_rotation_deg');
+  const applicable = keys.filter(key => key !== 'external_rotation_deg');
+  return isMarkerFree(analysis, referenceMode) ? applicable.filter(key => !THORAX_METRIC_KEYS.includes(key)) : applicable;
 }
 
 export function metricLabel(key: string, analysis?: Analysis | null): string {

@@ -39,16 +39,17 @@ import { CaptureInstructions } from './components/CaptureInstructions'
 import { RecordDateInput } from './components/RecordDateInput'
 import { FramingGuide } from './components/FramingGuide'
 import { MovementTiming } from './components/MovementTiming'
+import { ExternalRotationSummary } from './components/ExternalRotationSummary'
 import { isUpperBodyMetric, armMetricKey, metricLabel, formatMetric, isMarkerFree, shownMetricKeys } from './lib/measurement-display'
 import * as DocumentPicker from 'expo-document-picker'
 import { CapturePreview } from './components/CapturePreview'
 import { PainOnsetReview } from './components/PainOnsetReview'
 import { useCaptureAnalysis } from './lib/useCaptureAnalysis'
 import { captureBlockers, qualityReason } from './lib/quality-labels'
-import { facingForSide, isFrontView } from './lib/capture-protocol'
+import { facingForSide, isExternalRotation, isFrontView } from './lib/capture-protocol'
 import { deviceSummary, deviceWarning, summarizeRoll } from './lib/device-level'
 import { useDraft } from './lib/draft'
-import { bindRecordingSymptoms, completionOptions, painDurationOptions, painPhaseOptions, painSourceLabel, preRecordingPainPresence, setPreRecordingPainPresence, setPreRecordingPainScore, setAfterPain, setNeckPainPresence, setShoulderPainPresence, shoulderPainPresence, setPainOnset, setPainOnsetResponse, stopReasonOptions } from './lib/symptom-recording'
+import { bindRecordingSymptoms, completionOptions, painDurationOptions, painPhaseOptionsFor, painSourceLabel, preRecordingPainPresence, setPreRecordingPainPresence, setPreRecordingPainScore, setAfterPain, setNeckPainPresence, setShoulderPainPresence, shoulderPainPresence, setPainOnset, setPainOnsetResponse, stopReasonOptions } from './lib/symptom-recording'
 import { useAuth } from './lib/auth'
 import { AccountScreen } from './components/AccountScreens'
 import { useRecordSubmission } from './lib/useRecordSubmission'
@@ -121,12 +122,14 @@ const chartMetrics = {
     description: '사용자가 입력한 동작 후 어깨 통증이에요.' },
 }
 const metricNames = {
+  external_rotation_deg: '능동 외회전각 · 반복 최대각 평균',
   arm_trunk_angle_deg: '팔–몸통 각도', trunk_tilt_deg: '몸통 전체 기울기', head_trunk_angle_deg: '머리–몸통 상대 기울기',
   arm_elevation_deg: '팔 거상각', elbow_angle_deg: '팔꿈치 각도', shoulder_rise_ratio: '어깨 상승 · 기준 표식 간격 대비',
 }
 
 // Metrics listed in a saved record: what was measured, plus the expected ones for its reference mode.
 function recordMetricKeys(record) {
+  if (armMetricKey(record) === 'external_rotation_deg') return ['external_rotation_deg']
   const expected = isMarkerFree(record.analysis, record.setup.reference_mode)
     ? ['arm_elevation_deg', 'elbow_angle_deg'] : ['arm_trunk_angle_deg', 'trunk_tilt_deg', 'head_trunk_angle_deg']
   const keys = Object.keys(metricNames).filter(key => record.analysis?.result?.metrics[key] || expected.includes(key))
@@ -134,6 +137,10 @@ function recordMetricKeys(record) {
 }
 
 function chartMetricsFor(record) {
+  if (armMetricKey(record) === 'external_rotation_deg') return {
+    shoulder: { ...chartMetrics.shoulder, key: 'external_rotation_deg', label: '외회전', description: '유효하게 완료한 외회전 반복의 최대각 평균이에요. 같은 촬영 조건의 기록끼리 비교해요.' },
+    pain: chartMetrics.pain,
+  }
   if (armMetricKey(record) === 'arm_elevation_deg') return { ...chartMetrics,
     shoulder: { ...chartMetrics.shoulder, key: 'arm_elevation_deg', label: '팔·수직', description: '화면 수직 기준 팔 거상각이에요. 몸통 기울기도 포함되며 흉곽 상대각과는 비교하지 않아요.' },
     tilt: { ...chartMetrics.tilt, description: '이 촬영은 표식이 없어 흉곽 기울기를 계산하지 않아요.' },
@@ -168,7 +175,7 @@ function TrendChart({ records, showNote }) {
   const [width, setWidth] = useState(0)
   const points = records.slice(0, 10).reverse()
   const availableMetrics = chartMetricsFor(records[0])
-  const m = availableMetrics[metricKey]
+  const m = availableMetrics[metricKey] ?? availableMetrics.shoulder
   const selected = points.find(item => item.id === selectedId) ?? points[points.length - 1]
   const sameDayRecords = selected ? points.filter(item => toRecordDate(item.captured_at) === toRecordDate(selected.captured_at)) : []
   const values = points.map(item => metricValue(item, m.key)).filter(value => value !== null)
@@ -256,7 +263,7 @@ function Dashboard({ source, catalog, onRecord }) {
       <DataNotice source={source} />
       <View style={s.row8}>
         <MetricPill label="최근 동작 후 어깨 통증" value={pain === null ? '미입력' : `${pain} / 10`} tone="pain" />
-        <MetricPill label={armMetricKey(latest) === 'arm_elevation_deg' ? '최근 팔 각도 · 수직 기준' : '최근 팔–몸통 각도'} value={measurement(metricValue(latest, armMetricKey(latest)))} />
+        <MetricPill label={armMetricKey(latest) === 'external_rotation_deg' ? '최근 능동 외회전각' : armMetricKey(latest) === 'arm_elevation_deg' ? '최근 팔 각도 · 수직 기준' : '최근 팔–몸통 각도'} value={measurement(metricValue(latest, armMetricKey(latest)))} />
         <MetricPill label="기록 횟수" value={source.loaded ? `이번 주 ${weekCount(records)}회` : '—'} tone="neutral" />
       </View>
       <View style={[s.card, s.shadowSoft]}>
@@ -279,9 +286,9 @@ function Dashboard({ source, catalog, onRecord }) {
   </View>
 }
 
-function CaptureGuidePreview({ facing, referenceMode, front, side }) {
+function CaptureGuidePreview({ facing, referenceMode, front, side, movementId }) {
   return <View style={s.camera}>
-    <View style={s.cameraGlow} /><View style={{ height: '100%', aspectRatio: 9 / 16, alignSelf: 'center' }}><FramingGuide facing={facing} referenceMode={referenceMode} view={front ? 'front' : 'side'} side={side} /></View>
+    <View style={s.cameraGlow} /><View style={{ height: '100%', aspectRatio: 9 / 16, alignSelf: 'center' }}><FramingGuide facing={facing} referenceMode={referenceMode} view={isExternalRotation(movementId) ? 'external_rotation' : front ? 'front' : 'side'} side={side} /></View>
     <View style={s.cameraCaption}><Text style={s.cameraCaptionText}>{side === 'left' ? '왼팔' : '오른팔'} · {front ? '정면' : '측면'} 구도</Text></View>
   </View>
 }
@@ -411,7 +418,7 @@ function PainObservation({ label, value, source, recordedAt }) {
   </View>
 }
 
-function RecordingSymptomSummary({ symptoms }) {
+function RecordingSymptomSummary({ symptoms, movementId }) {
   const labelFor = (options, value) => options.find(item => item.value === value)?.label ?? '미입력'
   return <>
     {symptoms.shoulder_pain_before === true && symptoms.pain_before == null
@@ -421,7 +428,7 @@ function RecordingSymptomSummary({ symptoms }) {
     {symptoms.shoulder_pain === true && symptoms.pain_after == null
       ? <View style={[s.rowBetween, { marginTop: theme.space[12] }]}><Text style={s.metricLabel}>동작 후 어깨 통증</Text><Text style={s.metricValue}>있음</Text></View>
       : <PainObservation label="동작 후 어깨 통증" value={symptoms.pain_after} source={symptoms.pain_after_source} recordedAt={symptoms.pain_after_recorded_at} />}
-    {!!symptoms.pain_phases?.length && <Text style={[s.cardSub, { marginTop: theme.space[12] }]}>통증 발생: {symptoms.pain_phases.map(value => labelFor(painPhaseOptions, value)).join(', ')}</Text>}
+    {!!symptoms.pain_phases?.length && <Text style={[s.cardSub, { marginTop: theme.space[12] }]}>통증 발생: {symptoms.pain_phases.map(value => labelFor(painPhaseOptionsFor(movementId), value)).join(', ')}</Text>}
     {symptoms.pain_onset && <Text style={s.cardSub}>통증 시작점: 영상 {symptoms.pain_onset.time_s.toFixed(2)}초 · 환자 회상 입력</Text>}
     {symptoms.pain_after_duration != null && <Text style={s.cardSub}>동작 후 지속: {labelFor(painDurationOptions, symptoms.pain_after_duration)}</Text>}
     {symptoms.completion_status != null && <Text style={s.cardSub}>동작 수행: {labelFor(completionOptions, symptoms.completion_status)}{symptoms.completion_status === 'stopped' && symptoms.stop_reason ? ` · 중단 이유: ${labelFor(stopReasonOptions, symptoms.stop_reason)}` : ''}</Text>}
@@ -480,7 +487,8 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
   const metrics = analysis?.status === 'completed' ? analysis.result?.metrics : null
   const metricItems = shownMetricKeys(Object.keys(metricNames).filter(key => metrics?.[key]), analysis, capture?.setup.reference_mode || referenceMode)
   const markerFree = metrics ? !!metrics.arm_elevation_deg && analysis.result.reference_mode !== 'aruco_pair' : (capture?.setup.reference_mode || referenceMode) === 'none'
-  const summaryKeys = ['arm_elevation_deg', 'elbow_angle_deg']
+  const externalRotation = isExternalRotation(capture?.setup.movement_id ?? movementId)
+  const summaryKeys = externalRotation ? ['external_rotation_deg'] : ['arm_elevation_deg', 'elbow_angle_deg']
   // Only the fixable causes behind metrics that are not fully usable; the full reason list stays in the record detail.
   const blockers = metrics ? captureBlockers(metricItems.filter(key => metrics[key].quality.status !== 'available').flatMap(key => metrics[key].quality.reasons), { markerFree, captureProtocol: analysis.result?.versions.protocol }).slice(0, 2) : []
   const pending = analysis && ['queued', 'processing'].includes(analysis.status)
@@ -540,8 +548,10 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
     cameraPreparation.current = null
     // Level and stability come from the motion sensor; placement from the abduction checklist
     // (flexion placement by the server framing check).
-    const { device = summarizeRoll([]), side_view_confirmed, ...times } = timing ?? {}
-    const setup = { ...(prepared?.setup ?? setupForCamera(captureSetup)), ...device, side_view_confirmed: !!side_view_confirmed }
+    const { device = summarizeRoll([]), side_view_confirmed, external_rotation_setup_confirmed, ...times } = timing ?? {}
+    const initialSetup = prepared?.setup ?? setupForCamera(captureSetup)
+    const setup = { ...initialSetup, ...device, side_view_confirmed: !!side_view_confirmed,
+      ...(isExternalRotation(initialSetup.movement_id) ? { external_rotation_setup_confirmed: !!external_rotation_setup_confirmed } : {}) }
     void recording.select({ uri, name: uri.split('/').pop() || 'capture.mp4' }, setup.side, setup.facing_direction, true, setup,
       { source: 'camera', preRecording: prepared?.preRecording, ...times, interrupted: wasInterrupted },
       async item => {
@@ -640,7 +650,7 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
                 <Text style={s.cardTitle}>촬영 주의사항</Text>
                 <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFraming }} onPress={() => setShowFraming(value => !value)} style={s.disclosureAction}><Text style={s.linkText}>{showFraming ? '구도 접기' : '구도 보기'}</Text></Pressable>
               </View>
-              {showFraming && <View style={{ marginBottom: theme.space[16] }}><CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} /></View>}
+              {showFraming && <View style={{ marginBottom: theme.space[16] }}><CaptureGuidePreview facing={facing} referenceMode={referenceMode} front={front} side={side} movementId={movementId} /></View>}
               <CaptureInstructions referenceMode={referenceMode} movementId={movementId} side={side} compact />
             </View>}
             {movementChanged && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>현재 영상과 동작이 달라요. 다시 촬영해 주세요.</Text>}
@@ -688,7 +698,8 @@ function RecordFlow({ onSaved, onBack, catalogState }) {
               <View style={[s.row8, { marginTop: theme.space[16] }]}>
                 {summaryKeys.slice(0, 2).map((key, index) => <MetricPill key={key} label={metricLabel(key, analysis)} value={metrics ? formatMetric(metricValue({ analysis }, key), metrics[key]?.unit) : '—'} tone={index === 0 ? 'brand' : 'neutral'} />)}
               </View>
-              <Text style={s.cardSub}>똑바로 선 차렷 자세를 0°로 보았을 때, 팔을 위로 들어 올린 각도를 영상으로 추정한 값이에요.</Text>
+              <Text style={s.cardSub}>{externalRotation ? '팔꿈치를 옆구리에 붙인 상태에서 손을 바깥으로 돌린 각도를 정면 영상으로 추정해요. 시작 자세를 임의로 0°로 바꾸지 않아요.' : '똑바로 선 차렷 자세를 0°로 보았을 때, 팔을 위로 들어 올린 각도를 영상으로 추정한 값이에요.'}</Text>
+              <ExternalRotationSummary analysis={analysis} />
             </View>
             <View style={s.row12}>
               <Pressable disabled={blocked} onPress={() => setStep(1)} style={[s.outlineButton, { minHeight: 48 }, blocked && { opacity: 0.4 }]}>
@@ -806,11 +817,12 @@ function DetailView({ record, records, catalog, source, onBack }) {
           })}
         </View>
         <MovementTiming analysis={record.analysis} />
+        <ExternalRotationSummary analysis={record.analysis} />
         <Text style={s.cardSub}>변화량은 관찰된 수치 차이예요. 진단·치료 효과·최소검출변화를 판정하지 않아요.</Text>
       </View>
       <View style={[s.card, s.shadowSm]}>
         <Text style={s.cardTitle}>증상 기록</Text>
-        <RecordingSymptomSummary symptoms={symptoms} />
+        <RecordingSymptomSummary symptoms={symptoms} movementId={record.movement_id} />
         {(symptoms.pain_regions.length > 0 || symptoms.treatments.length > 0) && <View style={[s.wrap, { marginTop: theme.space[12] }]}>
           {symptoms.pain_regions.map(region => <Text key={region} style={[s.tag, { backgroundColor: theme.data.pain.high.backgroundColor, color: theme.data.pain.high.color }]}>{regionLabel(region)}</Text>)}
           {symptoms.treatments.map((item, index) => <Text key={`${item}-${index}`} style={[s.tag, { backgroundColor: theme.surface.muted, color: theme.text.primary }]}>{item}</Text>)}
@@ -829,7 +841,8 @@ function DetailView({ record, records, catalog, source, onBack }) {
         {/* Records before the motion sensor kept the old manual check chips. */}
         <Text style={s.cardSub}>{deviceSummary(record.setup) ?? `삼각대 ${record.setup.tripod_used ? '확인' : '미확인'} · 수평 ${record.setup.level_confirmed ? '확인' : '미확인'} (수동 체크)`} · {isFrontView(record.setup.movement_id ?? record.movement_id) ? '정면' : '측면'} {record.setup.side_view_confirmed ? '확인' : '미확인'}</Text>
         {deviceWarning(record.setup) && <Text style={[s.cardSub, { color: theme.feedback.warning.color }]}>{deviceWarning(record.setup)}</Text>}
-        <Text style={s.cardSub}>흉곽 기준: {record.analysis?.result?.versions.metric === '2d-angles-v1' ? '이전 버전의 어깨–골반 기준' : record.setup.reference_mode === 'aruco_pair' ? '표식 2개 · 표면 움직임 대리지표' : '표식 없음 · 화면 수직 기준 팔 각도'}</Text>
+        <Text style={s.cardSub}>계산 기준: {armMetricKey(record) === 'external_rotation_deg' ? '표식 없음 · 반대 팔 길이로 정규화한 외회전 추정각' : record.analysis?.result?.versions.metric === '2d-angles-v1' ? '이전 버전의 어깨–골반 기준' : record.setup.reference_mode === 'aruco_pair' ? '표식 2개 · 표면 움직임 대리지표' : '표식 없음 · 화면 수직 기준 팔 각도'}</Text>
+        {armMetricKey(record) === 'external_rotation_deg' && <Text style={s.cardSub}>촬영 카메라: {record.setup.camera_facing === 'front' ? '전면' : record.setup.camera_facing === 'back' ? '후면' : '미확인'} · 좌우 반전: {record.setup.video_mirrored == null ? '미확인' : record.setup.video_mirrored ? '있음' : '없음'} · 팔꿈치 90°·반대 팔 내림: {record.setup.external_rotation_setup_confirmed ? '사용자가 직접 확인' : '미확인'}</Text>}
         <Text style={s.cardSub}>조명: {record.setup.lighting || '미입력'} · 복장: {record.setup.clothing || '미입력'}{record.setup.notes ? `\n${record.setup.notes}` : ''}</Text>
         <Text style={s.cardSub}>{record.analysis_history?.length ? record.analysis_history.map(item => `${item.id.slice(0, 8)} · ${analysisLabel({ analysis: item, video_id: item.video_id })}`).join('\n') : '분석 이력 없음'}</Text>
         {record.analysis?.result?.versions && <Text style={s.cardSub}>{Object.entries(record.analysis.result.versions).map(([key, value]) => `${key}: ${value}`).join('\n')}</Text>}

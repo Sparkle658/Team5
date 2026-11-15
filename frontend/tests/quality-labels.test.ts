@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureBlockers } from '../src/lib/quality-labels.ts';
+import { captureBlockers, qualityReason } from '../src/lib/quality-labels.ts';
 
 const ids = (reasons: string[], markerFree = true) => captureBlockers(reasons, { markerFree }).map(blocker => blocker.id);
 
@@ -43,4 +43,14 @@ test('comfortable partial recordings still report actual framing problems', () =
 
 test('previous protocols keep baseline and repetition guidance', () => {
   assert.deepEqual(ids(['baseline_missing_or_not_still', 'no_valid_repetitions']), ['baseline', 'repetitions']);
+});
+
+test('external rotation guidance never requests side-view filming or completing a painful partial cycle', () => {
+  const options = { markerFree: true, captureProtocol: 'upper-body-front-external-rotation-v1' };
+  assert.deepEqual(captureBlockers(['external_rotation_return_not_observed', 'external_rotation_fewer_than_three_repetitions'], options), []);
+  const blockers = captureBlockers(['left_wrist_missing_or_occluded', 'external_rotation_reference_arm_not_hanging'], options);
+  assert.match(blockers[0].action, /정면/);
+  assert.doesNotMatch(blockers[0].action, /정측면/);
+  assert.equal(blockers[1].id, 'external_rotation_setup');
+  assert.match(qualityReason('left_wrist_missing_or_occluded'), /왼쪽 손목/);
 });
