@@ -77,7 +77,8 @@ async function request<T>(path: string, init?: RequestInit, options: RequestOpti
 }
 
 export const loginMember = (email: string, password: string) => request<AuthResult>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, { authenticated: false });
-export const registerMember = (email: string, password: string, nickname: string) => request<AuthResult>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, nickname }) }, { authenticated: false });
+export type RegistrationProfile = { birthYear: number; sex: 'male' | 'female' };
+export const registerMember = (email: string, password: string, nickname: string, profile: RegistrationProfile) => request<AuthResult>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, nickname, birth_year: profile.birthYear, sex: profile.sex }) }, { authenticated: false });
 export const getCurrentMember = () => request<Member>('/auth/me');
 export const patchCurrentMember = (nickname: string) => request<Member>('/auth/me', { method: 'PATCH', body: JSON.stringify({ nickname }) });
 export type PeerProfileBody = { birth_year: number | null; sex: 'male' | 'female' | null };

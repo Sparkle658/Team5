@@ -1,12 +1,23 @@
 // Generated from /DESIGN.md by npm run design:generate. Do not edit.
-// Source SHA-256: 42bd7188b5be820bd2e4e92caaf98b2dd895e023325fc98f6a1c599970a5b5e2
+// Source SHA-256: 222f3934bbe5eb6c1cedc6c838e16170409069fc682d127412eb91534300fb03
 
 export const tokens = {
   "colors": {
-    "background": "#F4F5F8",
+    "background": "#F5F8FC",
     "control-outline": "#7D8499",
+    "core-result-blue": "#183153",
+    "core-result-blue-surface": "#EEF5FF",
+    "core-result-red": "#BE123C",
+    "core-result-red-surface": "#FFF1F2",
+    "core-result-unrated": "#172033",
+    "core-result-unrated-surface": "#FFFFFF",
+    "core-result-yellow": "#B45309",
+    "core-result-yellow-surface": "#FFFBEB",
     "data-change-highlight": "#2DD4BF",
+    "data-change-negative": "#BE123C",
+    "data-change-neutral": "#626A7D",
     "data-change-on-dark": "#99F6E4",
+    "data-change-positive": "#16804A",
     "data-pain-control": "#0D9488",
     "data-pain-high": "#BE123C",
     "data-pain-high-surface": "#FFF1F2",
@@ -28,18 +39,18 @@ export const tokens = {
     "feedback-error-surface": "#FFF1F2",
     "feedback-warning": "#B45309",
     "feedback-warning-surface": "#FFFBEB",
-    "navy": "#23285C",
-    "on-dark-accent": "#B8C2FF",
+    "navy": "#183153",
+    "on-dark-accent": "#B8D8FF",
     "on-surface": "#172033",
     "on-surface-muted": "#626A7D",
-    "primary": "#4658E8",
-    "primary-pressed": "#3445C4",
-    "primary-soft": "#EEF0FF",
+    "primary": "#176BDB",
+    "primary-pressed": "#1256B3",
+    "primary-soft": "#EEF5FF",
     "surface": "#FFFFFF"
   },
   "typography": {
     "body": {
-      "fontSize": 14
+      "fontSize": 16
     },
     "line-16": {
       "lineHeight": 16
@@ -62,8 +73,17 @@ export const tokens = {
     "line-23": {
       "lineHeight": 23
     },
+    "line-24": {
+      "lineHeight": 24
+    },
     "line-26": {
       "lineHeight": 26
+    },
+    "line-28": {
+      "lineHeight": 28
+    },
+    "line-48": {
+      "lineHeight": 48
     },
     "size-10": {
       "fontSize": 10
@@ -109,6 +129,9 @@ export const tokens = {
     },
     "size-28": {
       "fontSize": 28
+    },
+    "size-40": {
+      "fontSize": 40
     },
     "size-64": {
       "fontSize": 64
@@ -163,6 +186,9 @@ export const tokens = {
     "24": 24,
     "28": 28,
     "40": 40,
+    "52": 52,
+    "56": 56,
+    "64": 64,
     "112": 112
   },
   "rounded": {
@@ -184,40 +210,58 @@ export const tokens = {
   },
   "components": {
     "button-primary": {
-      "backgroundColor": "#4658E8",
+      "backgroundColor": "#176BDB",
       "borderRadius": 12,
-      "color": "#FFFFFF"
+      "color": "#FFFFFF",
+      "height": 52
     },
     "button-primary-pressed": {
-      "backgroundColor": "#3445C4",
+      "backgroundColor": "#1256B3",
       "color": "#FFFFFF"
     },
     "button-secondary": {
-      "backgroundColor": "#EEF0FF",
+      "backgroundColor": "#EEF5FF",
       "borderRadius": 12,
-      "color": "#172033"
+      "color": "#172033",
+      "height": 52
     },
     "camera": {
-      "backgroundColor": "#23285C",
+      "backgroundColor": "#183153",
       "borderRadius": 32,
       "color": "#FFFFFF"
     },
     "card": {
       "backgroundColor": "#FFFFFF",
-      "borderRadius": 24,
+      "borderRadius": 16,
       "color": "#172033",
       "padding": 16
     },
     "card-dark": {
-      "backgroundColor": "#23285C",
-      "borderRadius": 24,
+      "backgroundColor": "#183153",
+      "borderRadius": 16,
       "color": "#FFFFFF",
       "padding": 20
     },
     "chip-selected": {
-      "backgroundColor": "#EEF0FF",
+      "backgroundColor": "#EEF5FF",
       "borderRadius": 999,
       "color": "#172033"
+    },
+    "core-result-blue": {
+      "backgroundColor": "#EEF5FF",
+      "color": "#183153"
+    },
+    "core-result-red": {
+      "backgroundColor": "#FFF1F2",
+      "color": "#BE123C"
+    },
+    "core-result-unrated": {
+      "backgroundColor": "#FFFFFF",
+      "color": "#172033"
+    },
+    "core-result-yellow": {
+      "backgroundColor": "#FFFBEB",
+      "color": "#B45309"
     },
     "feedback-error": {
       "backgroundColor": "#FFF1F2",
@@ -229,15 +273,17 @@ export const tokens = {
     },
     "input": {
       "backgroundColor": "#FFFFFF",
+      "borderRadius": 12,
       "color": "#172033",
-      "fontSize": 14
+      "fontSize": 16,
+      "height": 52
     },
     "metric-brand": {
-      "backgroundColor": "#EEF0FF",
-      "color": "#23285C"
+      "backgroundColor": "#EEF5FF",
+      "color": "#183153"
     },
     "metric-neutral": {
-      "backgroundColor": "#F4F5F8",
+      "backgroundColor": "#F5F8FC",
       "color": "#172033"
     },
     "pain-high": {
@@ -253,8 +299,8 @@ export const tokens = {
       "color": "#B45309"
     },
     "tab-active": {
-      "backgroundColor": "#EEF0FF",
-      "color": "#4658E8"
+      "backgroundColor": "#EEF5FF",
+      "color": "#176BDB"
     }
   }
 } as const;
