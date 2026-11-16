@@ -44,7 +44,12 @@ export async function retrySessionAnalysis(record: Session): Promise<Session> {
         assertAuthLease(lease);
       },
       start: (videoId, setup, requestId) => { assertAuthLease(lease); return startAnalysis(videoId, setup, requestId); },
-      link: (sessionId, analysisId) => { assertAuthLease(lease); return patchSession(sessionId, analysisId); },
+      link: (sessionId, analysisId, setup) => { assertAuthLease(lease); return patchSession(sessionId, analysisId, setup); },
+      renewRequestId: async previousId => {
+        const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `camera-only:${previousId}`);
+        assertAuthLease(lease);
+        return `retry-${digest}`;
+      },
     });
     assertAuthLease(lease);
   });

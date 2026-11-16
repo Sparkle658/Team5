@@ -85,3 +85,45 @@ test('a newer connection discovered during retry is preserved', async () => {
   assert.equal(result.analysis_id, newer.analysis_id);
   assert.equal(linked, false);
 });
+
+test('a failed historical analysis is retried with a new identity and links the new setup', async () => {
+  let stored: AnalysisRetryJob = { ...job(), setup: { ...job().setup, reference_mode: 'aruco_pair' } };
+  const original = structuredClone(stored);
+  let renewals = 0;
+  let starts = 0;
+  const services = {
+    current: async () => record(),
+    persist: async (next: AnalysisRetryJob) => { stored = structuredClone(next); },
+    renewRequestId: async (oldId: string) => { renewals += 1; assert.equal(oldId, original.requestId); return 'new-camera-request'; },
+    start: async (_video: string, setup: AnalysisRetryJob['setup'], id: string) => {
+      assert.equal(stored.setup.reference_mode, 'none');
+      assert.equal(setup.reference_mode, 'none');
+      assert.equal(id, 'new-camera-request');
+      if (++starts === 1) throw new Error('lost response');
+      return analysis;
+    },
+    link: async (_sessionId: string, analysisId: string, setup: AnalysisRetryJob['setup']) => {
+      assert.equal(setup.reference_mode, 'none');
+      return { ...record(), setup, analysis_id: analysisId, analysis };
+    },
+  };
+  await assert.rejects(processAnalysisRetry(stored, services), /lost response/);
+  const result = await processAnalysisRetry(stored, services);
+  assert.equal(result.setup.reference_mode, 'none');
+  assert.deepEqual(result.symptoms, record().symptoms);
+  assert.equal(renewals, 1);
+  assert.equal(original.setup.reference_mode, 'aruco_pair');
+});
+
+test('a previously created historical analysis retains its setup when finishing a lost link response', async () => {
+  const pending = { ...job(), setup: { ...job().setup, reference_mode: 'aruco_pair' as const }, analysisId: 'already-created' };
+  await processAnalysisRetry(pending, {
+    current: async () => record(), persist: async () => {},
+    start: async () => { throw new Error('must not create another analysis'); },
+    renewRequestId: async () => { throw new Error('must not rewrite sent work'); },
+    link: async (_id, id, setup) => {
+      assert.equal(id, 'already-created'); assert.equal(setup.reference_mode, 'aruco_pair');
+      return { ...record(), setup, analysis_id: id };
+    },
+  });
+});
