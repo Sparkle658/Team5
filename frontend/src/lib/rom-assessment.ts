@@ -1,14 +1,16 @@
 import { GILL_ABDUCTION, GILL_FLEXION, type NormRow, type NormStats } from './rom-norms.ts';
+import { GILL_EXTERNAL_ROTATION } from './rom-external-rotation-norms.ts';
 import type { Analysis, MovementId, Side, Symptoms } from './types';
 
 /**
- * Screening guidance from one active elevation angle, compared with Gill et al. 2020
- * age/sex/side norms. It never diagnoses: the app sees only active, camera-vertical
- * angles, so passive range, strength tests and imaging are left to a clinician.
+ * Compare active movement with Gill 2020 age/sex/side statistics using the app's
+ * shared display rules. These statistical boundaries are not validated clinical
+ * cutoffs; passive range, strength tests and imaging are left to a clinician.
  */
 export type RomSex = 'male' | 'female';
-/** Gill 2020 covers elevation only; external rotation has no comparable norm here. */
-export type RomMovement = 'shoulder_flexion' | 'shoulder_abduction';
+/** Gill Tables 1–3 cover all three movements; elevation-only checks stay separate. */
+export type RomMovement = MovementId;
+type ElevationMovement = Exclude<RomMovement, 'shoulder_external_rotation'>;
 export type RomProfile = { birthYear: number; sex: RomSex };
 /** `unrated`: no birth year/sex, so only age-independent checks apply. */
 export type RomLevel = 'typical' | 'below' | 'low' | 'very_low' | 'unrated';
@@ -23,7 +25,7 @@ export type RomAssessment = {
   level: RomLevel;
   levelLabel: string;
   summary: string;
-  functional: { required: number; met: boolean };
+  functional: { required: number; met: boolean } | null;
   urgency: RomUrgency;
   urgencyLabel: string;
   urgencyReasons: string[];
@@ -39,7 +41,7 @@ export type RomInput = {
   symptoms?: Partial<Symptoms> | null;
   /** Camera-vertical arm angle when the user marked pain onset (server observation). */
   painOnsetAngle?: number | null;
-  /** The other movement's recent angle on the same side, for a two-plane stiffness pattern. */
+  /** The other elevation movement's recent angle on the same side. */
   other?: { movement: MovementId; angle: number } | null;
   /** Comfortable-range recordings are pain-limited, not maximal effort. */
   comfortRange?: boolean;
@@ -47,20 +49,20 @@ export type RomInput = {
 
 export const MIN_BIRTH_YEAR = 1900;
 /** Functional range for daily tasks (Namdari et al. 2012, J Shoulder Elbow Surg). */
-export const FUNCTIONAL_DEG: Record<RomMovement, number> = { shoulder_flexion: 121, shoulder_abduction: 128 };
+export const FUNCTIONAL_DEG: Record<ElevationMovement, number> = { shoulder_flexion: 121, shoulder_abduction: 128 };
 /** Common working cutoff below which active elevation is "pseudoparalytic" (shoulder height). */
 export const SHOULDER_HEIGHT_DEG = 90;
 export const SEVERE_LIMIT_DEG = 45;
 export const PAINFUL_ARC: [number, number] = [60, 120];
 /** Stiffness criteria used in frozen-shoulder studies: flexion ≤100° (Yoo), abduction ≤90° (Robinson), both ≤120° (Mansat/Watson). */
-export const STIFF_SINGLE: Record<RomMovement, number> = { shoulder_flexion: 100, shoulder_abduction: 90 };
+export const STIFF_SINGLE: Record<ElevationMovement, number> = { shoulder_flexion: 100, shoulder_abduction: 90 };
 export const STIFF_BOTH_DEG = 120;
 
-const MOVEMENT_LABEL: Record<RomMovement, string> = { shoulder_flexion: '앞으로 들기', shoulder_abduction: '옆으로 들기' };
+const MOVEMENT_LABEL: Record<RomMovement, string> = { shoulder_flexion: '앞으로 들기', shoulder_abduction: '옆으로 들기', shoulder_external_rotation: '외회전' };
 
 /**
  * Camera-vertical elevation is the only app angle comparable with gravity-referenced
- * norms; marker-relative angles are excluded. Comfort captures fall back to the observed peak.
+ * norms; historical relative angles are excluded. Comfort captures fall back to the observed peak.
  */
 export function elevationAngle(analysis?: Analysis | null): number | null {
   const result = analysis?.status === 'completed' ? analysis.result : null;
@@ -84,11 +86,13 @@ export function isValidProfile(profile: unknown, now = new Date()): profile is R
 }
 
 export function isRomMovement(movement: unknown): movement is RomMovement {
-  return movement === 'shoulder_flexion' || movement === 'shoulder_abduction';
+  return movement === 'shoulder_flexion' || movement === 'shoulder_abduction' || movement === 'shoulder_external_rotation';
 }
 
 export function normFor(movement: RomMovement, sex: RomSex, age: number, side: Side): { row: NormRow; stats: NormStats; clamped: boolean } {
-  const rows = (movement === 'shoulder_abduction' ? GILL_ABDUCTION : GILL_FLEXION).filter(row => row.sex === sex);
+  const table = movement === 'shoulder_external_rotation' ? GILL_EXTERNAL_ROTATION
+    : movement === 'shoulder_abduction' ? GILL_ABDUCTION : GILL_FLEXION;
+  const rows = table.filter(row => row.sex === sex);
   const clamped = age < rows[0].minAge;
   const row = clamped ? rows[0] : rows.find(item => age >= item.minAge && (item.maxAge === null || age <= item.maxAge)) ?? rows[rows.length - 1];
   return { row, stats: row[side], clamped };
@@ -116,10 +120,11 @@ export function assessRom(input: RomInput): RomAssessment | null {
   const angle = finiteOrNull(input.angle);
   const { movement, side, symptoms } = input;
   if (angle === null || !isRomMovement(movement)) return null;
+  const elevation = movement !== 'shoulder_external_rotation';
   const profile = isValidProfile(input.profile, now) ? input.profile : null;
   const norm = profile ? normFor(movement, profile.sex, ageFromBirthYear(profile.birthYear, now), side) : null;
   const stats = norm?.stats;
-  const level: RomLevel = angle < SHOULDER_HEIGHT_DEG ? 'very_low'
+  const level: RomLevel = elevation && angle < SHOULDER_HEIGHT_DEG ? 'very_low'
     : !stats ? 'unrated'
     : angle < stats.mean - 2 * stats.sd ? 'low'
     : angle < stats.q1 ? 'below' : 'typical';
@@ -128,26 +133,28 @@ export function assessRom(input: RomInput): RomAssessment | null {
   const summary = !stats ? (level === 'very_low' ? '팔이 어깨 높이(90°)까지 올라가지 않았어요.' : '') : {
     typical: `${peerLabel} 일반인 중 가운데 절반 이상의 범위(${stats.q1.toFixed(0)}° 이상)에 들어요.`,
     below: `${peerLabel} 일반인의 하위 25%(${stats.q1.toFixed(0)}° 미만)에 해당해요. 큰 이상은 아니지만 변화를 지켜보세요.`,
-    low: `${peerLabel} 일반인 평균(${stats.mean.toFixed(0)}°)보다 크게 낮아요. 일반인 대부분이 이보다 높이 올려요.`,
+    low: elevation ? `${peerLabel} 일반인 평균(${stats.mean.toFixed(0)}°)보다 크게 낮아요. 일반인 대부분이 이보다 높이 올려요.`
+      : `${peerLabel} 일반인 평균(${stats.mean.toFixed(0)}°)보다 외회전 각도가 크게 낮아요.`,
     very_low: `팔이 어깨 높이(90°)까지 올라가지 않았어요. ${peerLabel} 평균은 ${stats.mean.toFixed(0)}°예요.`,
     unrated: '',
   }[level];
-  const required = FUNCTIONAL_DEG[movement];
+  const required = movement !== 'shoulder_external_rotation' ? FUNCTIONAL_DEG[movement] : null;
 
   const pain = shoulderPainLevel(symptoms);
   const painful = pain !== null && pain >= 1;
   const stopReason = symptoms?.stop_reason ?? null;
   const findings: RomFinding[] = [];
   const onset = finiteOrNull(input.painOnsetAngle);
-  if (onset !== null && onset >= PAINFUL_ARC[0] && onset <= PAINFUL_ARC[1]) {
+  if (elevation && onset !== null && onset >= PAINFUL_ARC[0] && onset <= PAINFUL_ARC[1]) {
     findings.push({
       id: 'painful_arc', title: '회전근개 질환·어깨 충돌증후군 가능성',
       detail: `팔을 ${onset.toFixed(0)}°쯤 올릴 때 통증이 시작됐어요. 60–120° 구간의 통증(통증 호)은 어깨 힘줄이 뼈 사이에 끼이거나 손상됐을 때 자주 나타나요.`,
       evidence: 'Park 2005(JBJS), Michener 2009(Arch Phys Med Rehabil)',
     });
   }
-  const otherStiff = input.other && input.other.movement !== movement && input.other.angle <= STIFF_BOTH_DEG && angle <= STIFF_BOTH_DEG;
-  if (painful && (angle <= STIFF_SINGLE[movement] || otherStiff)) {
+  const otherStiff = elevation && input.other && input.other.movement !== 'shoulder_external_rotation'
+    && input.other.movement !== movement && input.other.angle <= STIFF_BOTH_DEG && angle <= STIFF_BOTH_DEG;
+  if (movement !== 'shoulder_external_rotation' && painful && (angle <= STIFF_SINGLE[movement] || otherStiff)) {
     findings.push({
       id: 'stiffness', title: '오십견(유착성 관절낭염) 등 관절이 굳는 질환 가능성',
       detail: otherStiff
@@ -156,7 +163,7 @@ export function assessRom(input: RomInput): RomAssessment | null {
       evidence: 'Kelley 2013(JOSPT 가이드라인), 오십견 진단 기준 연구(Yoo·Robinson·Mansat·Watson)',
     });
   }
-  if (angle < SHOULDER_HEIGHT_DEG && (stopReason === 'weakness' || (pain !== null && pain <= 3))) {
+  if (elevation && angle < SHOULDER_HEIGHT_DEG && (stopReason === 'weakness' || (pain !== null && pain <= 3))) {
     findings.push({
       id: 'weakness', title: '회전근개 파열 등 근력 문제 가능성',
       detail: '통증이 심하지 않은데도 팔이 어깨 높이까지 올라가지 않으면 힘줄 파열로 힘이 빠졌을 수 있어요. 다른 사람이 들어 줄 때 올라가는지 진찰로 확인해야 해요.',
@@ -173,7 +180,7 @@ export function assessRom(input: RomInput): RomAssessment | null {
 
   const reasons: string[] = [];
   let urgency: RomUrgency = 'none';
-  if (angle < SEVERE_LIMIT_DEG) reasons.push(`팔이 ${SEVERE_LIMIT_DEG}°도 올라가지 않았어요.`);
+  if (elevation && angle < SEVERE_LIMIT_DEG) reasons.push(`팔이 ${SEVERE_LIMIT_DEG}°도 올라가지 않았어요.`);
   if (stopReason === 'weakness') reasons.push('힘이 빠져서 동작을 멈췄다고 기록했어요.');
   if (stopReason === 'tingling') reasons.push('저림 때문에 동작을 멈췄다고 기록했어요.');
   if (pain !== null && pain >= 7) reasons.push(`어깨 통증이 ${pain}점으로 심해요.`);
@@ -195,6 +202,6 @@ export function assessRom(input: RomInput): RomAssessment | null {
   return {
     movement, side, angle, level, levelLabel, summary,
     peer: norm && profile ? { age: ageFromBirthYear(profile.birthYear, now), ageBand: peerLabel, norm: norm.stats, z: (angle - norm.stats.mean) / norm.stats.sd } : null,
-    functional: { required, met: angle >= required }, urgency, urgencyLabel, urgencyReasons: reasons, findings, notes,
+    functional: required === null ? null : { required, met: angle >= required }, urgency, urgencyLabel, urgencyReasons: reasons, findings, notes,
   };
 }

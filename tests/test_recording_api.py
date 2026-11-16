@@ -127,7 +127,49 @@ def test_legacy_symptoms_keep_original_response_loss_retry_hash(client):
     assert "other_pain_score" not in symptoms
     assert "shoulder_pain" not in symptoms
     assert "shoulder_pain_before" not in symptoms
+    assert "arm_tingling_score" not in symptoms
     assert symptoms["pain_before"] == 0
+
+
+@pytest.mark.parametrize("presence,score", [(True, 0), (True, 10), (True, None), (False, None), (None, 5)])
+def test_arm_tingling_score_roundtrip_retry_and_patch(client, presence, score):
+    payload = session_payload(symptoms={"arm_tingling": presence, "arm_tingling_score": score})
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201, created.text
+    record_id = created.json()["id"]
+    assert client.post("/sessions", json=payload).json()["id"] == record_id
+    restored = client.get(f"/sessions/{record_id}").json()["symptoms"]
+    assert restored["arm_tingling"] is presence
+    assert restored["arm_tingling_score"] == score
+    assert client.get("/sessions").json()["items"][0]["symptoms"] == restored
+    changed_payload = {**payload, "symptoms": {"arm_tingling": presence, "arm_tingling_score": 4}}
+    assert client.post("/sessions", json=changed_payload).status_code == 409
+    for changed_score in (0, None):
+        changed = client.patch(f"/sessions/{record_id}", json={
+            "symptoms": {**restored, "arm_tingling_score": changed_score},
+        })
+        assert changed.status_code == 200
+        assert changed.json()["symptoms"]["arm_tingling_score"] == changed_score
+        assert client.get(f"/sessions/{record_id}").json()["symptoms"]["arm_tingling_score"] == changed_score
+
+
+@pytest.mark.parametrize("presence", [True, False, None])
+def test_legacy_arm_tingling_presence_never_invents_a_score(client, presence):
+    payload = session_payload(symptoms={"arm_tingling": presence})
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201
+    record_id = created.json()["id"]
+    assert client.post("/sessions", json=payload).json()["id"] == record_id
+    symptoms = client.get(f"/sessions/{record_id}").json()["symptoms"]
+    assert symptoms["arm_tingling"] is presence
+    assert "arm_tingling_score" not in symptoms
+
+
+@pytest.mark.parametrize("score", [-1, 11, 2.5, True, "3", []])
+def test_arm_tingling_score_requires_a_strict_integer_in_range(client, score):
+    response = client.post("/sessions", json=session_payload(symptoms={"arm_tingling": True, "arm_tingling_score": score}))
+    assert response.status_code == 422
+    assert client.get("/sessions").json()["total"] == 0
 
 
 def test_other_pain_location_roundtrip_retry_and_patch(client):
@@ -279,22 +321,117 @@ def test_analysis_link_must_match_video_and_setup(client):
                         setup={"side": "left", "facing_direction": "left"})).status_code == 409
 
 
-def test_reference_mode_persists_and_cannot_be_changed_on_same_analysis(client):
+@pytest.mark.parametrize("movement", ["shoulder_flexion", "shoulder_abduction", "shoulder_external_rotation"])
+def test_new_analyses_reject_retired_capture_mode(client, movement):
     video = seed_video(client)
-    setup = {"side": "right", "facing_direction": "left", "reference_mode": "aruco_pair"}
+    setup = {"movement_id": movement, "side": "right", "facing_direction": "left", "reference_mode": "aruco_pair"}
     payload = {"request_id": "upper-body", "video_id": video, "setup": setup}
-    created = client.post("/analyses", json=payload)
-    assert created.status_code == 202
-    assert created.json()["setup"]["reference_mode"] == "aruco_pair"
-    assert client.post("/analyses", json=payload).json()["id"] == created.json()["id"]
-    different = {**payload, "setup": {**setup, "reference_mode": "none"}}
-    assert client.post("/analyses", json=different).status_code == 409
-    assert client.post("/sessions", json=session_payload(
-        video_id=video, analysis_id=created.json()["id"])).status_code == 409
+    assert client.post("/analyses", json=payload).status_code == 422
+    with db.reader(client.app.state.data_dir) as connection:
+        assert connection.execute("SELECT count(*) FROM analyses").fetchone()[0] == 0
+
+
+def test_frozen_legacy_symptom_only_submission_can_finish_and_retry(client):
+    from backend.main import fingerprint, request_value
+    from backend.schemas import SessionCreate
+
+    payload = session_payload(setup={"side": "right", "facing_direction": "left", "reference_mode": "aruco_pair"})
+    first = client.post("/sessions", json=payload)
+    assert first.status_code == 201
+    assert first.json()["setup"]["reference_mode"] == "none"
+    assert first.json()["symptoms"]["notes"] == payload["symptoms"]["notes"]
+    assert client.post("/sessions", json=payload).json()["id"] == first.json()["id"]
+    with db.transaction(client.app.state.data_dir) as connection:
+        # A response lost before the upgrade returns its stored setup verbatim, too.
+        connection.execute("UPDATE sessions SET setup=?,request_hash=? WHERE id=?",
+                           (db.encode(payload["setup"]), fingerprint(request_value(SessionCreate.model_validate(payload))), first.json()["id"]))
+    retried = client.post("/sessions", json=payload)
+    assert retried.status_code == 201
+    assert retried.json()["setup"]["reference_mode"] == "aruco_pair"
+    assert client.get("/sessions").json()["total"] == 1
+
+
+def test_archived_analysis_remains_readable_and_reanalysis_preserves_history(client):
+    import csv
+    import io
+
+    video = seed_video(client)
+    current_setup = {"side": "right", "facing_direction": "left", "reference_mode": "none"}
+    old_setup = {**current_setup, "reference_mode": "aruco_pair"}
+    old = client.post("/analyses", json={"request_id": "archived-analysis", "video_id": video, "setup": current_setup}).json()
+    quality = {"status": "available", "valid_duration_ratio": 1, "valid_rep_count": 3,
+               "longest_missing_seconds": 0, "reasons": [], "baseline_valid": True}
+    result = {"reference_mode": "aruco_pair", "versions": {"metric": "upper-body-2d-v2", "protocol": "upper-body-side-v2"},
+              "repetitions": [], "metrics": {
+                  "arm_trunk_angle_deg": {"value": 121.5, "baseline": 0, "change": 121.5,
+                                          "reference": "thorax_surface_marker_axis", "quality": quality},
+                  "arm_elevation_deg": {"value": 135, "baseline": 0, "change": 135,
+                                        "reference": "camera_vertical", "quality": quality}}}
+    with db.transaction(client.app.state.data_dir) as connection:
+        connection.execute("UPDATE analyses SET setup=?,result=?,status='completed',progress=1 WHERE id=?",
+                           (db.encode(old_setup), db.encode(result), old["id"]))
+    # A completed pre-upgrade draft may still be saved with its original result.
     saved = client.post("/sessions", json=session_payload(
-        setup=setup, video_id=video, analysis_id=created.json()["id"]))
+        setup=old_setup, video_id=video, analysis_id=old["id"]))
     assert saved.status_code == 201
-    assert saved.json()["protocol_version"] == "upper-body-side-v2"
+    record = saved.json()
+    for response in (client.get(f"/analyses/{old['id']}"),
+                     client.get(f"/sessions/{record['id']}"), client.get("/sessions")):
+        assert response.status_code == 200
+    restored = client.get(f"/sessions/{record['id']}").json()
+    assert restored["setup"]["reference_mode"] == "aruco_pair"
+    assert restored["analysis"]["result"] == result
+    assert client.get("/sessions").json()["items"][0]["analysis_history"][0]["result"] == result
+    edited = client.patch(f"/sessions/{record['id']}", json={"symptoms": {"notes": "옛 기록 메모 수정"}})
+    assert edited.status_code == 200
+    assert edited.json()["analysis"]["result"] == result
+    rows = list(csv.DictReader(io.StringIO(client.get("/reports?format=csv").content.decode("utf-8-sig"))))
+    assert rows[0]["arm_trunk_angle_deg_value"] == "121.5"
+    assert rows[0]["arm_elevation_deg_value"] == "135.0"
+    assert client.get("/reports?format=pdf").content.startswith(b"%PDF-")
+    new = client.post("/analyses", json={"request_id": "current-analysis", "video_id": video, "setup": current_setup}).json()
+    # Do not silently relabel an old result by only changing its setup.
+    assert client.patch(f"/sessions/{record['id']}", json={"setup": current_setup}).status_code == 409
+    updated = client.patch(f"/sessions/{record['id']}", json={"setup": current_setup, "analysis_id": new["id"]})
+    assert updated.status_code == 200
+    assert updated.json()["setup"]["reference_mode"] == "none"
+    history = {item["id"]: item for item in updated.json()["analysis_history"]}
+    assert len(history) == 2
+    assert history[old["id"]]["result"] == result
+    assert history[old["id"]]["setup"]["reference_mode"] == "aruco_pair"
+    assert updated.json()["comparison_key"] != record["comparison_key"]
+
+
+def test_archived_symptom_only_record_can_be_read_and_edited(client):
+    saved = client.post("/sessions", json=session_payload()).json()
+    setup = {"side": "right", "facing_direction": "left", "reference_mode": "aruco_pair"}
+    with db.transaction(client.app.state.data_dir) as connection:
+        connection.execute("UPDATE sessions SET setup=? WHERE id=?", (db.encode(setup), saved["id"]))
+    assert client.get(f"/sessions/{saved['id']}").status_code == 200
+    assert client.patch(f"/sessions/{saved['id']}", json={"symptoms": {"notes": "보존"}}).status_code == 200
+    assert client.patch(f"/sessions/{saved['id']}", json={"setup": setup}).status_code == 200
+    new = client.post("/sessions", json=session_payload(request_id="new")).json()
+    assert client.patch(f"/sessions/{new['id']}", json={"setup": setup}).status_code == 422
+
+
+def test_worker_does_not_reinterpret_pre_upgrade_queued_analysis(client, monkeypatch):
+    import analysis.pipeline
+    from backend.worker import process_job
+
+    video = seed_video(client)
+    pending = client.post("/analyses", json={"request_id": "old-queued", "video_id": video,
+        "setup": {"side": "right", "facing_direction": "left"}}).json()
+    old_setup = {"side": "right", "facing_direction": "left", "reference_mode": "aruco_pair"}
+    with db.transaction(client.app.state.data_dir) as connection:
+        connection.execute("UPDATE analyses SET setup=? WHERE id=?", (db.encode(old_setup), pending["id"]))
+    def unexpected(*args, **kwargs):
+        pytest.fail("Retired queued analyses must not change measurement semantics")
+    monkeypatch.setattr(analysis.pipeline, "analyze_video", unexpected)
+    process_job(client.app.state.data_dir, claim(client.app.state.data_dir), estimator=None)
+    response = client.get(f"/analyses/{pending['id']}").json()
+    assert response["status"] == "failed"
+    assert "다시 분석" in response["error"]
+    assert response["setup"] == old_setup
 
 
 def test_old_setup_without_reference_mode_can_still_link(client):

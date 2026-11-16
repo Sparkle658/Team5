@@ -45,14 +45,14 @@ export function RecordDateInput({ value, onChange, disabled = false }: Props) {
 
 const s = StyleSheet.create({
   container: { gap: theme.space[12] },
-  row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space[12] },
+  row: { minHeight: theme.ui.rowHeight, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space[12] },
   summary: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space[8] },
-  label: { fontSize: theme.fontSize[12], color: theme.text.secondary },
-  date: { fontSize: theme.fontSize[14], fontWeight: theme.fontWeight[600], color: theme.text.primary },
-  action: { fontSize: theme.fontSize[14], fontWeight: theme.fontWeight[600], color: theme.action.primary },
+  label: { fontSize: theme.ui.captionSize, color: theme.text.secondary },
+  date: { fontSize: theme.ui.bodySize, fontWeight: theme.fontWeight[600], color: theme.text.primary },
+  action: { fontSize: theme.ui.captionSize, fontWeight: theme.fontWeight[600], color: theme.action.primary },
   fields: { flexDirection: 'row', gap: theme.space[12] },
   field: { flex: 1, gap: theme.space[8] },
   year: { flex: 1.5 },
-  input: { minHeight: 48, borderWidth: 1, borderColor: theme.border.control, borderRadius: theme.radius[12], paddingHorizontal: theme.space[12], fontSize: theme.fontSize[16], color: theme.text.primary, backgroundColor: theme.surface.card },
-  error: { fontSize: theme.fontSize[12], lineHeight: theme.lineHeight[18], color: theme.feedback.error.color },
+  input: { minHeight: theme.ui.controlHeight, borderWidth: 1, borderColor: theme.border.control, borderRadius: theme.ui.controlRadius, paddingHorizontal: theme.space[12], fontSize: theme.ui.bodySize, color: theme.text.primary, backgroundColor: theme.surface.card },
+  error: { fontSize: theme.ui.captionSize, lineHeight: theme.lineHeight[22], color: theme.feedback.error.color },
 });

@@ -1,4 +1,5 @@
 import type { Setup } from './types';
+import { newAnalysisSetup } from './analysis-setup.ts';
 
 export const COMFORT_CAPTURE_PROTOCOL = 'upper-body-side-comfort-v1' as const;
 export const RAISED_CAPTURE_PROTOCOL = 'upper-body-side-raised-v1' as const;
@@ -15,12 +16,12 @@ const RECORDING_FIELDS = ['tripod_used', 'level_confirmed', 'side_view_confirmed
 /** A picked file has no sensor data or in-app checklist. */
 export function setupForLibrary(setup: Setup): Setup {
   const { device_roll_deg: _roll, device_roll_range_deg: _range, camera_facing: _camera, video_mirrored: _mirror, external_rotation_setup_confirmed: _confirmed, ...rest } = withoutCaptureProtocol(setup);
-  return { ...rest, tripod_used: false, level_confirmed: false, side_view_confirmed: false };
+  return { ...newAnalysisSetup(rest), tripod_used: false, level_confirmed: false, side_view_confirmed: false };
 }
 
 export function setupForCamera(setup: Setup): Setup {
-  const legacy = withoutCaptureProtocol(setup);
-  if (setup.movement_id === 'shoulder_external_rotation') return { ...legacy, reference_mode: 'none', camera_facing: 'front', video_mirrored: false, external_rotation_setup_confirmed: false };
+  const legacy = newAnalysisSetup(withoutCaptureProtocol(setup));
+  if (setup.movement_id === 'shoulder_external_rotation') return { ...legacy, reference_mode: 'none', camera_facing: 'back', video_mirrored: false, external_rotation_setup_confirmed: false };
   // A previous external-rotation preparation must not label another movement's file.
   delete legacy.camera_facing;
   delete legacy.video_mirrored;
@@ -30,7 +31,7 @@ export function setupForCamera(setup: Setup): Setup {
 }
 
 export function setupForReanalysis(settings: Setup, original: Setup): Setup {
-  const clean: Setup = { ...withoutCaptureProtocol(settings) };
+  const clean = newAnalysisSetup(withoutCaptureProtocol(settings));
   for (const field of RECORDING_FIELDS) {
     if (original[field] === undefined) delete clean[field as 'device_roll_deg'];
     else Object.assign(clean, { [field]: original[field] });

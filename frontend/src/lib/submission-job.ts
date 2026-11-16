@@ -12,7 +12,8 @@ export function linkedSubmission(job: SubmissionJob): SessionInput {
   if (job.finalBody) return job.finalBody;
   if (job.capture && (!job.capture.video || !job.capture.analysis)) throw new Error('영상 연결을 준비하고 있어요.');
   const body = { ...job.body, video_id: job.capture?.video?.id ?? job.body.video_id,
-    analysis_id: job.capture?.analysis?.id ?? job.body.analysis_id };
+    analysis_id: job.capture?.analysis?.id ?? job.body.analysis_id,
+    setup: job.capture?.setup ?? job.body.setup };
   if (body.symptoms.pain_onset && body.symptoms.pain_onset.video_id !== body.video_id) {
     throw new Error('통증 시작점과 영상이 일치하지 않아요.');
   }

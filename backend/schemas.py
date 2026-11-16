@@ -15,7 +15,7 @@ SYMPTOM_TIMING_FIELDS = (
     "pain_before_recorded_at", "pain_before_source", "pain_after", "pain_after_recorded_at",
     "pain_after_source", "pain_phases", "pain_after_duration", "completion_status", "stop_reason", "pain_onset",
 )
-SYMPTOM_ADDITIVE_FIELDS = (*SYMPTOM_TIMING_FIELDS, "other_pain_location", "other_pain_score", "shoulder_pain", "shoulder_pain_before")
+SYMPTOM_ADDITIVE_FIELDS = (*SYMPTOM_TIMING_FIELDS, "other_pain_location", "other_pain_score", "shoulder_pain", "shoulder_pain_before", "arm_tingling_score")
 
 
 class Contract(BaseModel):
@@ -35,14 +35,34 @@ class LoginRequest(EmailCredentials):
     password: SecretStr = Field(min_length=1, max_length=128)
 
 
+MIN_BIRTH_YEAR = 1900
+
+
 class RegisterRequest(EmailCredentials):
     password: SecretStr = Field(min_length=4, max_length=128)
     nickname: str = Field(min_length=1, max_length=30)
+    # Older clients omit both fields; a new registration supplies the complete pair.
+    birth_year: int | None = Field(default=None, strict=True, ge=MIN_BIRTH_YEAR)
+    sex: Literal["male", "female"] | None = None
 
     @field_validator("nickname", mode="before")
     @classmethod
     def trim_nickname(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("birth_year")
+    @classmethod
+    def not_in_future(cls, value):
+        if value is not None and value > date.today().year:
+            raise ValueError("출생연도는 올해보다 늦을 수 없어요.")
+        return value
+
+    @model_validator(mode="after")
+    def complete_profile(self):
+        if {"birth_year", "sex"} & self.model_fields_set:
+            if self.birth_year is None or self.sex is None:
+                raise ValueError("출생연도와 성별을 함께 입력해 주세요.")
+        return self
 
 
 class ProfilePatch(Contract):
@@ -52,9 +72,6 @@ class ProfilePatch(Contract):
     @classmethod
     def trim_nickname(cls, value):
         return value.strip() if isinstance(value, str) else value
-
-
-MIN_BIRTH_YEAR = 1900
 
 
 class PeerProfile(Contract):
@@ -106,7 +123,8 @@ class CaptureSetup(Contract):
     capture_protocol: Literal["upper-body-side-raised-v1", "upper-body-side-comfort-v1", "upper-body-front-external-rotation-v1"] | None = None
     side: Literal["left", "right"]
     facing_direction: Literal["left", "right"]
-    reference_mode: Literal["none", "aruco_pair"] = "none"
+    # Kept in the wire format for older clients; new analyses have one capture mode.
+    reference_mode: Literal["none"] = "none"
     lens_height_cm: float | None = Field(default=None, gt=0, le=300)
     distance_cm: float | None = Field(default=None, gt=0, le=2000)
     tripod_used: bool = False
@@ -127,13 +145,18 @@ class CaptureSetup(Contract):
 
     @model_validator(mode="after")
     def validate_movement_protocol(self):
-        # Thorax markers sit on the side of the chest and are not visible from the front.
-        if self.movement_id in ("shoulder_abduction", "shoulder_external_rotation") and self.reference_mode != "none":
-            raise ValueError("정면 동작은 흉곽 표식 없이 촬영합니다.")
         if self.capture_protocol is not None:
             from analysis.protocols import resolve_protocol
             resolve_protocol(self.movement_id, self.capture_protocol)
         return self
+
+
+class StoredCaptureSetup(CaptureSetup):
+    """Read/save previously analysed records without rewriting their measurement basis.
+
+    AnalysisCreate deliberately uses CaptureSetup, not this archive contract.
+    """
+    reference_mode: Literal["none", "aruco_pair"] = "none"
 
 
 class PainOnset(Contract):
@@ -173,6 +196,7 @@ class Symptoms(Contract):
     group_pain: dict[Literal["neck", "shoulder", "back"], Pain | None] = Field(default_factory=dict)
     neck_pain: bool | None = None
     arm_tingling: bool | None = None
+    arm_tingling_score: Pain | None = None
     situations: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
     treatments: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
     exercise: str = Field(default="", max_length=2000)
@@ -218,7 +242,7 @@ class SessionCreate(Contract):
     # New records are calendar dates; legacy timestamps retain their exact canonical form.
     captured_at: date | datetime
     movement_id: MovementId = "shoulder_flexion"
-    setup: CaptureSetup
+    setup: StoredCaptureSetup
     video_id: Identifier | None = None
     analysis_id: Identifier | None = None
     symptoms: Symptoms = Field(default_factory=Symptoms)
@@ -254,7 +278,7 @@ class SessionCreate(Contract):
 
 class SessionPatch(Contract):
     symptoms: Symptoms | None = None
-    setup: CaptureSetup | None = None
+    setup: StoredCaptureSetup | None = None
     analysis_id: Identifier | None = None
 
 
@@ -278,14 +302,22 @@ class MetricResult(Contract):
 
 
 class AnalysisMetrics(Contract):
-    arm_trunk_angle_deg: MetricResult
-    trunk_tilt_deg: MetricResult
-    head_trunk_angle_deg: MetricResult
+    # Archived v1/v2 results may contain these; new analysis does not produce them.
+    arm_trunk_angle_deg: MetricResult | None = None
+    trunk_tilt_deg: MetricResult | None = None
+    head_trunk_angle_deg: MetricResult | None = None
     # Optional to keep saved v1 analyses readable without fabricated new values.
     arm_elevation_deg: MetricResult | None = None
     elbow_angle_deg: MetricResult | None = None
     shoulder_rise_ratio: MetricResult | None = None
     external_rotation_deg: MetricResult | None = None
+
+    @model_validator(mode="after")
+    def require_measurement(self):
+        # A valid unavailable measurement still has a MetricResult with quality reasons.
+        if not any(getattr(self, name) is not None for name in type(self).model_fields):
+            raise ValueError("분석 결과에는 측정값 또는 측정 불가 사유가 필요합니다.")
+        return self
 
 
 class HealthResponse(Contract):
@@ -346,7 +378,7 @@ class AnalysisResultResponse(BaseModel):
 class AnalysisResponse(Contract):
     id: Identifier
     video_id: Identifier
-    setup: CaptureSetup
+    setup: StoredCaptureSetup
     status: Literal["queued", "processing", "completed", "failed"]
     progress: float = Field(ge=0, le=1)
     error: str | None
@@ -380,7 +412,7 @@ class SessionResponse(Contract):
     participant_id: Identifier
     captured_at: str
     movement_id: Identifier
-    setup: CaptureSetup
+    setup: StoredCaptureSetup
     symptoms: Symptoms
     video_id: Identifier | None
     analysis_id: Identifier | None

@@ -14,9 +14,7 @@ from backend.schemas import AnalysisMetrics
 def rows_for(angles, step=.1):
     rows = []
     for i, angle in enumerate(angles):
-        raw = {"arm_trunk_angle_deg": angle, "trunk_tilt_deg": 0.0 if angle is not None else None,
-               "head_trunk_angle_deg": 10.0 if angle is not None else None, "arm_elevation_deg": angle,
-               "elbow_angle_deg": 180.0 if angle is not None else None, "shoulder_rise_ratio": None}
+        raw = {"arm_elevation_deg": angle, "elbow_angle_deg": 180.0 if angle is not None else None}
         rows.append({"frame": i, "time_s": i * step, "duration_s": step, "raw": raw,
                      "reasons": {name: [] for name in METRICS}})
     add_time_series(rows)

@@ -35,6 +35,8 @@ export function newDraft(): Draft {
     analysis: null,
     analysisRequestId: Crypto.randomUUID(),
     step: 1,
+    recordPage: 'target',
+    recordMode: 'camera',
     pendingSave: null,
   };
 }

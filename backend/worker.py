@@ -77,9 +77,10 @@ def process_job(data_dir: Path, job: dict, estimator):
         metadata = json.loads(video["metadata"])
         source = data_dir / "videos" / job["video_id"] / metadata["original_file"]
         setup = json.loads(job["setup"])
+        if setup.get("reference_mode", "none") != "none":
+            raise ValueError("이전 측정 방식의 대기 작업입니다. 현재 촬영 방식으로 다시 분석해 주세요.")
         result = analyze_video(source, temporary, side=setup["side"],
                                facing_direction=setup["facing_direction"], progress=progress, estimator=estimator,
-                               reference_mode=setup.get("reference_mode", "none"),
                                movement_id=setup.get("movement_id", "shoulder_flexion"),
                                capture_protocol=setup.get("capture_protocol"))
         # A malformed/nonfinite result must never become a successful API record.

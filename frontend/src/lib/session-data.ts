@@ -1,5 +1,6 @@
-import type { Movements, Session } from './types';
+import type { Movements, Session, Side } from './types';
 import { recordDateLabel, recordDateTimestamp, todayRecordDate } from './record-date.ts';
+import { armMetricKey } from './measurement-display.ts';
 
 export function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -43,6 +44,22 @@ export function comparableRecords(records: Session[]): Session[] {
   return reference?.comparison_key
     ? records.filter(item => item.comparison_key === reference.comparison_key)
     : [];
+}
+
+/** Select a movement before choosing its existing comparison group. The input
+ * remains newest first; a newer record of another movement cannot hide it. */
+export function comparableRecordsForMovement(records: Session[], movementId: string, side?: Side): Session[] {
+  const candidates = records.filter(item => item.movement_id === movementId && (!side || item.setup?.side === side));
+  // An unavailable result in a new analysis version must not hide an older
+  // measured group. Keep version/condition boundaries through its server key.
+  const reference = candidates.find(item => item.analysis?.status === 'completed' && metricValue(item, armMetricKey(item)) !== null)
+    ?? candidates.find(item => item.analysis?.status === 'completed') ?? candidates[0];
+  if (!reference) return [];
+  const measuredSide = reference.setup?.side;
+  // Keep an older observation visible without implying that other records with
+  // missing comparison conditions or an unknown arm are comparable to it.
+  if (!reference.comparison_key || (measuredSide !== 'left' && measuredSide !== 'right')) return [reference];
+  return candidates.filter(item => item.comparison_key === reference.comparison_key && item.setup?.side === measuredSide);
 }
 
 export function previousComparable(record: Session, records: Session[]): Session | null {

@@ -1,7 +1,7 @@
 [project]
 name = "shoulder-measure"
 version = "0.1.0"
-description = "측면 영상으로 어깨 거상 각도와 몸통 기울기를 측정하는 Team5 프로젝트"
+description = "스마트폰 영상으로 팔 거상·팔꿈치·어깨 외회전 각도를 기록하는 Team5 프로젝트"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "opencv-contrib-python==5.0.0.93",

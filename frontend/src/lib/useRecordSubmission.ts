@@ -5,6 +5,7 @@ import { snapshotSubmission } from './recording-helpers';
 import { useSubmissionOutbox } from './submission-outbox';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
 import { isLegacyRecordTimestamp, isRecordDate, toRecordDate } from './record-date';
+import { newAnalysisSetup } from './analysis-setup';
 import type { useCaptureAnalysis } from './useCaptureAnalysis';
 import type { MovementId, Session, SessionInput } from './types';
 
@@ -32,7 +33,7 @@ export function useRecordSubmission(recording: ReturnType<typeof useCaptureAnaly
         captured_at: toRecordDate(draft.capturedAt),
         // A recorded video fixes the movement; the setup always states it so the server can match them.
         movement_id: capture?.setup.movement_id ?? movementId,
-        setup: { ...(capture?.setup ?? draft.setup), movement_id: (capture?.setup.movement_id ?? movementId) as MovementId },
+        setup: { ...(capture?.setup ?? newAnalysisSetup(draft.setup)), movement_id: (capture?.setup.movement_id ?? movementId) as MovementId },
         video_id: capture?.video?.id ?? null,
         analysis_id: capture?.analysis?.id ?? null,
         symptoms: symptomsOnly && draft.symptoms.pain_onset ? { ...draft.symptoms, pain_onset: null } : draft.symptoms,

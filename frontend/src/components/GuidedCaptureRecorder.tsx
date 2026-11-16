@@ -16,6 +16,8 @@ import { ApiError, captureCheck } from '../lib/api';
 import { CAPTURE_PROTOCOL } from '../lib/capture-protocol';
 import { assertLive, confirmFraming, FRAMING_POLICY, guarded, guardedResource, guideFlexionRepetitions, guideExternalRotationRepetitions, guideAbductionRepetitions, portraitCrop, type FramingStage } from '../lib/guided-capture';
 import { containFrame } from '../lib/recording-helpers';
+import { awaitCaptureSpeech } from '../lib/capture-speech';
+import { createRecordingBaseline } from '../lib/recording-baseline';
 import { useDeviceLevel } from '../lib/useDeviceLevel';
 import { theme } from '../theme';
 
@@ -34,15 +36,14 @@ type Attempt = {
   recording: boolean;
   quiet: boolean;
   cuesCompleted: boolean;
-  duration: number;
   requestingPermission: boolean;
   preflight: boolean;
   cameraToken?: string;
-  baseline?: () => void;
+  baseline?: (duration: number) => void;
   cameraReady?: { token: string; resolve: () => void };
 };
 type CameraSession = { mode: 'picture' | 'video'; token: string };
-const SPEECH_ERROR = '음성 안내를 사용할 수 없어요. 휴대폰의 한국어 음성과 소리 설정을 확인한 뒤 다시 시도해 주세요.';
+const SPEECH_ERROR = '음성 안내를 재생하지 못했어요. 한국어 음성 설정을 확인한 뒤 다시 시도해 주세요.';
 const PREFLIGHT_TIMEOUT = '30초 동안 구도를 확인하지 못했어요. 휴대폰 위치와 조명을 확인한 뒤 다시 시도해 주세요.';
 
 /** Shared guide, framing, cancellation and recording flow; each opening starts at the guide. */
@@ -106,7 +107,7 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
     if (attempt.current) return;
     const run: Attempt = {
       id: Crypto.randomUUID(), controller: new AbortController(), completionController: new AbortController(), discarded: false,
-      interrupted: false, recording: false, quiet: false, cuesCompleted: false, duration: 0, requestingPermission: false, preflight: true,
+      interrupted: false, recording: false, quiet: false, cuesCompleted: false, requestingPermission: false, preflight: true,
     };
     attempt.current = run;
     const signal = run.controller.signal;
@@ -129,17 +130,7 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
         if (!mounted.current || attempt.current !== run || run.discarded) throw new Error('음성 안내를 중단했어요.');
       };
       speechLive();
-      const utterance = new Promise<void>((resolve, reject) => {
-        try {
-          Speech.speak(text, {
-            language: 'ko-KR', voice, rate: 1,
-            onDone: resolve,
-            onStopped: () => reject(new Error(SPEECH_ERROR)),
-            onError: () => reject(new Error(SPEECH_ERROR)),
-          });
-        } catch { reject(new Error(SPEECH_ERROR)); }
-      });
-      await guarded(utterance, speechSignal, 12000, SPEECH_ERROR);
+      await awaitCaptureSpeech(text, { speak: Speech.speak, signal: speechSignal, voice });
       speechLive();
     };
 
@@ -169,14 +160,29 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
         temporary.add(photo.uri);
         live();
         if (photo.width > photo.height) throw new Error('휴대폰을 세로로 고정한 뒤 다시 시작해 주세요.');
-        const context = ImageManipulator.manipulate(photo.uri);
-        const rendering = Promise.resolve().then(() => {
+        const resizeContext = ImageManipulator.manipulate(photo.uri);
+        const resizing = Promise.resolve().then(() => {
           live();
-          context.resize({ height: 1024 });
-          context.crop(portraitCrop(Math.round(photo.width * 1024 / photo.height), 1024));
-          return context.renderAsync();
-        }).finally(() => context.release());
-        const rendered = await guardedResource(rendering, signal, 10000,
+          resizeContext.resize({ height: 1024 });
+          return resizeContext.renderAsync();
+        }).finally(() => resizeContext.release());
+        const resized = await guardedResource(resizing, signal, 10000,
+          '준비 사진을 처리하지 못했어요. 다시 시도해 주세요.', image => image.release());
+        // Native resize rounding varies by platform. Crop the actual bitmap,
+        // not dimensions inferred from the camera's original photo metadata.
+        let cropContext: ReturnType<typeof ImageManipulator.manipulate> | undefined;
+        const cropping = Promise.resolve().then(() => {
+          live();
+          cropContext = ImageManipulator.manipulate(resized);
+          cropContext.crop(portraitCrop(resized.width, resized.height));
+          return cropContext.renderAsync();
+        }).finally(() => {
+          // A cancelled guard may finish before native rendering does.
+          // Keep the input alive until the actual render has settled.
+          cropContext?.release();
+          resized.release();
+        });
+        const rendered = await guardedResource(cropping, signal, 10000,
           '준비 사진을 처리하지 못했어요. 다시 시도해 주세요.', image => image.release());
         const saving = Promise.resolve().then(() => {
           live();
@@ -209,17 +215,21 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
       run.requestingPermission = false;
       live();
       if (!granted) throw new Error('촬영하려면 카메라 권한이 필요해요. 휴대폰 설정에서 카메라 사용을 허용해 주세요.');
-      await guarded(Speech.stop(), signal, 5000, SPEECH_ERROR);
-      const voices = await guarded(Speech.getAvailableVoicesAsync(), signal, 5000, SPEECH_ERROR);
+      await guarded(Speech.stop(), signal, 5000, '이전 음성 안내를 종료하지 못했어요. 다시 시도해 주세요.');
+      const voices = await guarded(Speech.getAvailableVoicesAsync(), signal, 5000, '휴대폰의 음성 목록을 불러오지 못했어요. 다시 시도해 주세요.');
       live();
       voice = voices.find(item => /^ko(?:-|_)/i.test(item.language) || item.language === 'ko')?.identifier;
-      if (!voice) throw new Error(SPEECH_ERROR);
+      if (!voice) throw new Error('사용 가능한 한국어 음성이 없어요. 휴대폰의 텍스트 음성 변환 설정에서 한국어 음성을 설치해 주세요.');
       await mountCamera('picture');
-      framingTimeout = setTimeout(() => {
-        run.controller.abort(new Error(PREFLIGHT_TIMEOUT));
-        void Speech.stop().catch(() => {});
-      }, FRAMING_POLICY.timeoutMs);
-      await confirmFraming({ signal, side, inspect, speak, stage: externalRotation ? 'external_rotation' : abduction ? 'front_abduction' : 'comfortable' });
+      await confirmFraming({ signal, side, inspect, speak, stage: externalRotation ? 'external_rotation' : abduction ? 'front_abduction' : 'comfortable',
+        onInspectionStart: () => {
+          live();
+          framingTimeout = setTimeout(() => {
+            run.controller.abort(new Error(PREFLIGHT_TIMEOUT));
+            void Speech.stop().catch(() => {});
+          }, FRAMING_POLICY.timeoutMs);
+        },
+      });
       clearTimeout(framingTimeout);
       framingTimeout = undefined;
       live();
@@ -235,6 +245,11 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
       setRecording(true);
       const startedAt = new Date().toISOString();
       level.startSampling();
+      const baseline = createRecordingBaseline({ signal });
+      // Camera startup can fail before the cue consumer is attached. Observe
+      // that early rejection without changing the promise awaited by the guide.
+      void baseline.ready.catch(() => {});
+      run.baseline = baseline.reportDuration;
       const recordingResult = camera.current.recordAsync({
         maxDuration: CAPTURE_PROTOCOL.maxRecordingSeconds, progressUpdateInterval: 0.25,
         ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
@@ -243,9 +258,7 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
         // Never substitute wall-clock timers for actual written-media duration.
         await (externalRotation ? guideExternalRotationRepetitions : abduction ? guideAbductionRepetitions : guideFlexionRepetitions)({
           signal, speak,
-          waitForRecordedBaseline: () => guarded(new Promise<void>(resolve => {
-            if (run.duration >= CAPTURE_PROTOCOL.baselineSeconds) resolve(); else run.baseline = resolve;
-          }), signal, 12000, '녹화 시간을 확인하지 못해 촬영을 중단했어요. 다시 시도해 주세요.'),
+          waitForRecordedBaseline: () => baseline.ready,
         });
         live();
         run.cuesCompleted = true;
@@ -275,6 +288,7 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
       catch (e) { run.controller.abort(e); throw e; }
       finally {
         run.recording = false;
+        run.baseline = undefined;
         device = level.stopSampling();
         run.controller.abort(new Error('촬영이 끝났어요.'));
         // Finish stopping movement speech before announcing that recording ended.
@@ -337,8 +351,8 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
           {frame.width > 0 && <View style={{ width: frame.width, height: frame.height, overflow: 'hidden' }}>
             <CameraView
               key={session.token} ref={camera} style={StyleSheet.absoluteFill}
-              facing={externalRotation ? 'front' : 'back'} mirror={false} mode={session.mode} mute zoom={0} animateShutter={false}
-              selectedLens={Platform.OS === 'ios' && !externalRotation ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined}
+              facing="back" mirror={false} mode={session.mode} mute zoom={0} animateShutter={false}
+              selectedLens={Platform.OS === 'ios' ? 'AVCaptureDeviceTypeBuiltInWideAngleCamera' : undefined}
               ratio="16:9" videoQuality="1080p" videoStabilizationMode="off"
               onCameraReady={() => {
                 const ready = attempt.current?.cameraReady;
@@ -363,8 +377,7 @@ export default function GuidedCaptureRecorder({ side = 'right', movementId = 'sh
                   try { camera.current?.stopRecording(); } catch { /* Retry on the next native event. */ }
                   return;
                 }
-                run.duration = duration;
-                if (duration >= CAPTURE_PROTOCOL.baselineSeconds) { run.baseline?.(); run.baseline = undefined; }
+                run.baseline?.(duration);
               }}
             />
             <LevelIndicator tilt={level.tilt} unavailable={level.unavailable} />

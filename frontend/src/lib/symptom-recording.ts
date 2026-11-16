@@ -69,6 +69,7 @@ export function newSymptoms(): Symptoms {
     group_pain: {},
     neck_pain: null,
     arm_tingling: null,
+    arm_tingling_score: null,
     situations: [],
     treatments: [],
     exercise: '',
@@ -86,6 +87,7 @@ export function clearPostRecordingSymptoms(symptoms: Symptoms): Symptoms {
     group_pain: {},
     neck_pain: null,
     arm_tingling: null,
+    arm_tingling_score: null,
     pain_during: null,
     pain_onset: null,
     pain_after: null,
@@ -109,9 +111,9 @@ export function clearRecordingSymptoms(symptoms: Symptoms): Symptoms {
   };
 }
 
-function checkPain(value: number | null): void {
+function checkPain(value: number | null, label = '통증'): void {
   if (value !== null && (!Number.isInteger(value) || value < 0 || value > 10)) {
-    throw new RangeError('통증은 0~10 정수 또는 미입력이어야 합니다.');
+    throw new RangeError(`${label} 값은 0~10 정수 또는 미입력이어야 합니다.`);
   }
 }
 
@@ -244,6 +246,20 @@ export function setNeckPainPresence(symptoms: Symptoms, present: boolean | null)
     group_pain: present === true ? symptoms.group_pain
       : Object.fromEntries(Object.entries(symptoms.group_pain).filter(([group]) => group !== 'neck')),
   };
+}
+
+/** Presence opens the severity input; older boolean-only records remain unscored. */
+export function setArmTinglingPresence(symptoms: Symptoms, present: boolean | null): Symptoms {
+  if (present !== true) return setArmTinglingScore(symptoms, present === false ? 0 : null);
+  const score = symptoms.arm_tingling_score ?? null;
+  checkPain(score, '팔 저림 강도');
+  return { ...symptoms, arm_tingling: true, arm_tingling_score: score !== null && score > 0 ? score : null };
+}
+
+/** Only an explicit score or absence response establishes a numeric severity. */
+export function setArmTinglingScore(symptoms: Symptoms, score: number | null): Symptoms {
+  checkPain(score, '팔 저림 강도');
+  return { ...symptoms, arm_tingling: score === null ? null : score > 0, arm_tingling_score: score };
 }
 
 /** Empty means unanswered; an explicit 'none' cannot coexist with pain phases. */

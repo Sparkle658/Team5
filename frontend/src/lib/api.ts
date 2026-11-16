@@ -1,9 +1,11 @@
 import * as FS from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as Crypto from 'expo-crypto';
+import { Platform } from 'react-native';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, registerCancellation, reportUnauthorized, SessionChangedError } from './auth-session';
 import { isLocalMedia, memberScope, ownedApiUrl } from './auth-scope';
 import { assertDirectionalCaptureResult, CAPTURE_GUIDANCE_MODE } from './capture-check-contract';
+import { uploadVideoTransport } from './video-upload';
 import type { Analysis, AngleObservation, AuthResult, CaptureCheckResult, CaptureCheckStage, LocalVideo, Member, Movements, Session, SessionInput, Setup, Side, Video } from './types';
 
 // Every team client explicitly selects the same backend. Metro/tunnel addresses
@@ -77,7 +79,8 @@ async function request<T>(path: string, init?: RequestInit, options: RequestOpti
 }
 
 export const loginMember = (email: string, password: string) => request<AuthResult>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, { authenticated: false });
-export const registerMember = (email: string, password: string, nickname: string) => request<AuthResult>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, nickname }) }, { authenticated: false });
+export type RegistrationProfile = { birthYear: number; sex: 'male' | 'female' };
+export const registerMember = (email: string, password: string, nickname: string, profile: RegistrationProfile) => request<AuthResult>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, nickname, birth_year: profile.birthYear, sex: profile.sex }) }, { authenticated: false });
 export const getCurrentMember = () => request<Member>('/auth/me');
 export const patchCurrentMember = (nickname: string) => request<Member>('/auth/me', { method: 'PATCH', body: JSON.stringify({ nickname }) });
 export type PeerProfileBody = { birth_year: number | null; sex: 'male' | 'female' | null };
@@ -95,7 +98,7 @@ export const getAngleAt = (analysisId: string, timeSeconds: number) => request<A
 export const startAnalysis = (video_id: string, setup: Setup, request_id: string) => request<Analysis>('/analyses', { method: 'POST', body: JSON.stringify({ video_id, setup, request_id }) });
 export const saveSession = (body: SessionInput) => request<Session>('/sessions', { method: 'POST', body: JSON.stringify(body) });
 export const getSession = (id: string) => request<Session>(`/sessions/${encodeURIComponent(id)}`);
-export const patchSession = (id: string, analysis_id: string) => request<Session>(`/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ analysis_id }) });
+export const patchSession = (id: string, analysis_id: string, setup?: Setup) => request<Session>(`/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ analysis_id, ...(setup ? { setup } : {}) }) });
 export function query(filters: Record<string, string | number | undefined>) {
   return Object.entries(filters).filter(([key, value]) => key !== 'participant_id' && value !== undefined && value !== '').map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`).join('&');
 }
@@ -135,22 +138,40 @@ export async function captureCheck(uri: string, side: Side, stage: CaptureCheckS
   }
 }
 
+/** Preserve iOS background file uploads; Android uses an explicit native timeout below. */
+async function uploadVideoWithFileSystem(file: LocalVideo, token: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+  const task = FS.createUploadTask(mediaUrl('/videos'), file.uri, {
+    httpMethod: 'POST', uploadType: FS.FileSystemUploadType.MULTIPART, fieldName: 'file', mimeType: file.mimeType,
+    parameters: { request_id: file.requestId, original_filename: file.name }, headers: { Authorization: `Bearer ${token}` },
+  }, progress => {
+    if (!signal.aborted && progress.totalBytesExpectedToSend > 0) onProgress(Math.min(100, Math.round(100 * progress.totalBytesSent / progress.totalBytesExpectedToSend)));
+  });
+  const cancel = () => { void task.cancelAsync().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(cancel, 10 * 60 * 1000);
+  try {
+    if (signal.aborted) throw new SessionChangedError();
+    const response = await task.uploadAsync();
+    if (!response) throw new Error('업로드가 중단됐어요. 선택한 파일로 다시 시도할 수 있어요.');
+    return response;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export async function uploadVideo(file: LocalVideo, onProgress: (percent: number) => void): Promise<Video> {
   const lease = getAuthLease();
   if (!lease.token) throw new ApiError('로그인이 필요해요.', 401);
-  const task = FS.createUploadTask(mediaUrl('/videos'), file.uri, {
-    httpMethod: 'POST', uploadType: FS.FileSystemUploadType.MULTIPART, fieldName: 'file', mimeType: file.mimeType,
-    parameters: { request_id: file.requestId, original_filename: file.name }, headers: { Authorization: `Bearer ${lease.token}` },
-  }, progress => {
-    if (isAuthLeaseCurrent(lease) && progress.totalBytesExpectedToSend > 0) onProgress(Math.min(100, Math.round(100 * progress.totalBytesSent / progress.totalBytesExpectedToSend)));
-  });
-  const cancel = () => { void task.cancelAsync().catch(() => {}); };
-  const unregister = registerCancellation(cancel);
-  const timeout = setTimeout(cancel, 10 * 60 * 1000);
+  const controller = new AbortController();
+  const unregister = registerCancellation(() => controller.abort(new SessionChangedError()));
+  const progress = (percent: number) => { if (isAuthLeaseCurrent(lease)) onProgress(percent); };
   try {
-    const response = await task.uploadAsync();
+    const response = Platform.OS === 'android' ? await uploadVideoTransport({
+      url: mediaUrl('/videos'), file, token: lease.token, signal: controller.signal,
+      onProgress: progress,
+    }) : await uploadVideoWithFileSystem(file, lease.token, controller.signal, progress);
     assertAuthLease(lease);
-    if (!response) throw new Error('업로드가 중단됐어요. 선택한 파일로 다시 시도할 수 있어요.');
     let body: unknown;
     try { body = JSON.parse(response.body); } catch { throw new Error('서버 응답을 읽지 못했어요. 다시 시도해 주세요.'); }
     if (response.status < 200 || response.status >= 300) {
@@ -158,7 +179,10 @@ export async function uploadVideo(file: LocalVideo, onProgress: (percent: number
       throw new ApiError(detail(body), response.status);
     }
     return body as Video;
-  } finally { clearTimeout(timeout); unregister(); }
+  } catch (error) {
+    if (!isAuthLeaseCurrent(lease) && !(error instanceof ApiError && error.status === 401)) throw new SessionChangedError();
+    throw error;
+  } finally { unregister(); }
 }
 
 function reportFolder(userId: string) {

@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assessRom, elevationAngle, normFor } from '../src/lib/rom-assessment.ts';
 import { GILL_ABDUCTION, GILL_FLEXION } from '../src/lib/rom-norms.ts';
-import type { Analysis } from '../src/lib/types.ts';
+import { GILL_EXTERNAL_ROTATION } from '../src/lib/rom-external-rotation-norms.ts';
+import { metricValue } from '../src/lib/session-data.ts';
+import type { Analysis, Session } from '../src/lib/types.ts';
 
 const now = new Date('2026-06-01T00:00:00Z');
 const male42 = { birthYear: 1984, sex: 'male' as const };
 
-test('norm tables cover every Gill band for both sexes and both movements', () => {
-  for (const rows of [GILL_FLEXION, GILL_ABDUCTION]) {
+test('norm tables cover every Gill band for both sexes and all three movements', () => {
+  for (const rows of [GILL_FLEXION, GILL_ABDUCTION, GILL_EXTERNAL_ROTATION]) {
     assert.equal(rows.length, 28);
     assert.equal(rows.filter(row => row.maxAge === null).length, 2);
   }
@@ -16,6 +18,12 @@ test('norm tables cover every Gill band for both sexes and both movements', () =
   assert.deepEqual(normFor('shoulder_flexion', 'male', 22, 'right').stats, { mean: 170.8, sd: 18.2, median: 179, q1: 170, q3: 180 });
   assert.equal(normFor('shoulder_abduction', 'female', 90, 'right').stats.mean, 119.5);
   assert.equal(normFor('shoulder_flexion', 'female', 16, 'left').clamped, true);
+  // Gill Table 3, not the historical Kinect cutoff or the elevation table.
+  assert.deepEqual(normFor('shoulder_external_rotation', 'male', 22, 'right').stats,
+    { mean: 62.3, sd: 15.9, median: 65, q1: 47, q3: 75 });
+  assert.deepEqual(normFor('shoulder_external_rotation', 'female', 22, 'left').stats,
+    { mean: 72.9, sd: 13.2, median: 75, q1: 65, q3: 80 });
+  assert.equal(normFor('shoulder_external_rotation', 'female', 90, 'right').stats.q1, 20);
 });
 
 test('levels follow Q1, mean − 2 SD and shoulder height', () => {
@@ -49,7 +57,7 @@ test('typical range without symptoms has no urgency or findings', () => {
   const result = assessRom({ movement: 'shoulder_abduction', side: 'left', angle: 160, profile: male42, now, symptoms: { pain_after: 0 } })!;
   assert.equal(result.urgency, 'none');
   assert.deepEqual(result.findings, []);
-  assert.equal(result.functional.met, true);
+  assert.equal(result.functional!.met, true);
 });
 
 test('painful arc onset between 60 and 120 degrees suggests rotator cuff disease', () => {
@@ -89,4 +97,75 @@ test('elevation angle uses the camera-vertical metric and falls back to the comf
   assert.equal(elevationAngle({ ...base, result: { ...base.result!, metrics: { arm_elevation_deg: { value: 150, baseline: 0, change: 150, unit: 'deg', quality } } } }), 150);
   assert.equal(elevationAngle({ ...base, result: { ...base.result!, observed_motion: { max_angle_deg: 120, max_time_s: 3, min_angle_deg: 5, excursion_deg: 115, tracked_ratio: 1, status: 'available', reasons: [], reference: 'camera_vertical', scope: 'video', completed_count: 1, partial_count: 0 } } }), 120);
   assert.equal(elevationAngle({ ...base, status: 'processing' }), null);
+});
+
+test('external rotation uses the shared Q1 and mean minus 2SD boundaries, not 59.1 or 90 degrees', () => {
+  const result = (angle: number) => assessRom({ movement: 'shoulder_external_rotation', side: 'right', angle, profile: male42, now })!;
+  const stats = normFor('shoulder_external_rotation', 'male', 42, 'right').stats;
+  assert.equal(stats.q1, 45);
+  const lowBoundary = stats.mean - 2 * stats.sd;
+  assert.equal(result(stats.q1).level, 'typical');
+  assert.equal(result(stats.q1 - .01).level, 'below');
+  assert.equal(result(lowBoundary).level, 'below');
+  assert.equal(result(lowBoundary - .01).level, 'low');
+  assert.equal(result(lowBoundary - .01).urgency, 'consult');
+  for (const angle of [50, 59.09, 59.1, 81.880179]) {
+    assert.equal(result(angle).level, 'typical');
+    assert.equal(result(angle).urgency, 'none');
+    assert.equal(result(angle).levelLabel, '또래 일반 범위');
+  }
+});
+
+test('external rotation chooses the actual age, sex and side row', () => {
+  const input = { movement: 'shoulder_external_rotation' as const, side: 'right' as const, angle: 55, now };
+  assert.equal(assessRom({ ...input, profile: { birthYear: 2004, sex: 'male' } })!.level, 'typical');
+  assert.equal(assessRom({ ...input, profile: { birthYear: 2004, sex: 'female' } })!.level, 'below');
+  const male22 = { birthYear: 2004, sex: 'male' as const };
+  assert.equal(assessRom({ ...input, angle: 46, side: 'left', profile: male22 })!.level, 'typical');
+  assert.equal(assessRom({ ...input, angle: 46, side: 'right', profile: male22 })!.level, 'below');
+  assert.equal(assessRom({ ...input, profile: { birthYear: 1936, sex: 'female' } })!.peer?.ageBand, '85세 이상 여성');
+});
+
+test('external rotation never inherits elevation-specific arc, shoulder-height or daily-task checks', () => {
+  const result = assessRom({ movement: 'shoulder_external_rotation', side: 'right', angle: 30, profile: male42, now,
+    symptoms: { pain_after: 1 }, painOnsetAngle: 80, other: { movement: 'shoulder_flexion', angle: 90 } })!;
+  assert.equal(result.level, 'below');
+  assert.equal(result.urgency, 'none');
+  assert.equal(result.functional, null);
+  assert.deepEqual(result.findings, []);
+});
+
+test('external rotation uses the same symptom escalation as the existing two movements', () => {
+  const input = { movement: 'shoulder_external_rotation' as const, side: 'right' as const, angle: 40, profile: male42, now };
+  assert.equal(assessRom({ ...input, symptoms: { pain_after: 3 } })!.urgency, 'none');
+  assert.equal(assessRom({ ...input, symptoms: { pain_after: 4 } })!.urgency, 'consult');
+  assert.equal(assessRom({ ...input, angle: 80, symptoms: { pain_after: 7 } })!.urgency, 'prompt');
+  for (const stop_reason of ['weakness', 'tingling'] as const) {
+    assert.equal(assessRom({ ...input, angle: 80, symptoms: { stop_reason } })!.urgency, 'prompt');
+  }
+});
+
+test('missing external-rotation angle or profile follows the common card contract', () => {
+  const input = { movement: 'shoulder_external_rotation' as const, side: 'right' as const, angle: 80, profile: male42, now };
+  assert.equal(assessRom({ ...input, angle: null }), null);
+  assert.equal(assessRom({ ...input, angle: NaN }), null);
+  assert.equal(assessRom({ ...input, profile: null })!.level, 'unrated');
+  assert.equal(assessRom({ ...input, profile: null })!.peer, null);
+});
+
+test('saved caution angles remain comparable without rewriting the record or using a global peak', () => {
+  const record = { analysis: { status: 'completed', result: {
+    metrics: { external_rotation_deg: { value: 81.880179, quality: { status: 'caution' } } },
+    research_reference: { threshold_deg: 59.1, threshold_comparison: 'unavailable' },
+    observed_motion: { max_angle_deg: 89 },
+  } } } as unknown as Session;
+  const before = JSON.stringify(record);
+  const result = assessRom({ movement: 'shoulder_external_rotation', side: 'right',
+    angle: metricValue(record, 'external_rotation_deg'), profile: male42, now })!;
+  assert.equal(result.angle, 81.880179);
+  assert.equal(result.level, 'typical');
+  assert.equal(JSON.stringify(record), before);
+  record.analysis!.result!.metrics.external_rotation_deg.quality.status = 'unavailable';
+  assert.equal(assessRom({ movement: 'shoulder_external_rotation', side: 'right',
+    angle: metricValue(record, 'external_rotation_deg'), profile: male42, now }), null);
 });

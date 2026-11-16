@@ -24,7 +24,6 @@ def main() -> None:
     parser.add_argument("--source", required=True, help="영상 파일 경로")
     parser.add_argument("--side", choices=("left", "right"), required=True)
     parser.add_argument("--facing-direction", choices=("left", "right"), required=True)
-    parser.add_argument("--reference-mode", choices=("none", "aruco_pair"), default="none")
     parser.add_argument("--save", action="store_true", help="하위 호환 옵션. 결과는 항상 저장됩니다.")
     parser.add_argument("--session-id")
     parser.add_argument("--data-dir", type=Path, default=Path("data/analyses"))
@@ -34,8 +33,7 @@ def main() -> None:
     identifier = args.session_id or datetime.now().strftime("cli-%Y%m%d-%H%M%S")
     if Path(identifier).name != identifier:
         parser.error("session-id에는 파일 이름만 사용할 수 있습니다.")
-    result = analyze_video(Path(args.source), args.data_dir / identifier, args.side, args.facing_direction,
-                           reference_mode=args.reference_mode)
+    result = analyze_video(Path(args.source), args.data_dir / identifier, args.side, args.facing_direction)
     for name, metric in result["metrics"].items():
         print(name, metric["value"], metric["quality"]["status"])
     print(f"저장 위치: {(args.data_dir / identifier).resolve()}")

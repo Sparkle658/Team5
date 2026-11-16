@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { confirmFraming, framingCue, FRAMING_CUES, guardedResource, guideFlexionRepetitions, portraitCrop, type FramingAnswer, type FramingStage } from '../src/lib/guided-capture.ts';
+import { confirmFraming, framingCue, FRAMING_CUES, FRAMING_POLICY, guardedResource, guideFlexionRepetitions, portraitCrop, type FramingAnswer, type FramingStage } from '../src/lib/guided-capture.ts';
 
 const ready: FramingAnswer = { status: 'ready', guidance_code: 'ready' };
 const adjust: FramingAnswer = { status: 'adjust', guidance_code: 'arm_near_boundary' };
@@ -196,6 +196,34 @@ test('uncertain framing times out instead of accepting latest partial confirmati
   await assert.rejects(confirmFraming({ signal: new AbortController().signal, side: 'right', ...timer,
     speak: async () => {}, inspect: async () => { timer.advance(11000); return adjust; },
   }), /30초/);
+});
+
+test('initial positioning speech finishes before the framing deadline and native timer start', async () => {
+  const timer = clock();
+  let inspectionStarted = false;
+  let inspections = 0;
+  await confirmFraming({ signal: new AbortController().signal, side: 'right', stage: 'external_rotation', ...timer,
+    speak: async () => {
+      assert.equal(inspectionStarted, false);
+      timer.advance(FRAMING_POLICY.timeoutMs + 1000);
+    },
+    onInspectionStart: () => { inspectionStarted = true; },
+    inspect: async () => {
+      assert.equal(inspectionStarted, true);
+      inspections += 1;
+      return ready;
+    },
+  });
+  assert.equal(inspections, FRAMING_POLICY.stableResults);
+});
+
+test('cancellation during initial speech never starts the framing timer or image checks', async () => {
+  const controller = new AbortController();
+  await assert.rejects(confirmFraming({ signal: controller.signal, side: 'left',
+    speak: async () => { controller.abort(new Error('closed during introduction')); },
+    onInspectionStart: () => { assert.fail('framing timer must not start'); },
+    inspect: async () => { assert.fail('image check must not start'); return ready; },
+  }), /closed during introduction/);
 });
 
 test('speech failure and unknown guidance prevent camera-mode transition', async () => {

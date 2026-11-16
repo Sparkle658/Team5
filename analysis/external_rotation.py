@@ -28,15 +28,15 @@ import cv2
 import numpy as np
 
 from analysis.common import KEYPOINT_NAMES
-from analysis.metrics import METRICS as LEGACY_METRICS
 from analysis.pose import PoseEstimator
 from analysis.protocols import EXTERNAL_ROTATION_PROTOCOL
 from analysis.video_frames import inspect_video, iter_frames
 
 METRIC = "external_rotation_deg"
 REFERENCE = "contralateral_forearm_projection"
-METRIC_VERSION = "external-rotation-2d-v1"
-QUALITY_VERSION = "external-rotation-pilot-v1"
+MOTION_REFERENCE = "forearm_projection_phase"
+METRIC_VERSION = "external-rotation-2d-v4"
+QUALITY_VERSION = "external-rotation-pilot-v4"
 CONFIDENCE = 0.5
 MIN_SEGMENT_PIXELS = 20.0
 MAX_FOREARM_VERTICAL_RATIO = 0.20
@@ -46,11 +46,18 @@ MAX_SHOULDER_VERTICAL_RATIO = 0.20
 MIN_SHOULDER_UPPERARM_RATIO = 0.50
 MAX_GAP_SECONDS = 0.5
 SMOOTH_WINDOW_SECONDS = 0.15
+REFERENCE_WINDOW_SECONDS = 0.5
+MAX_REFERENCE_CHANGE_RATIO = 0.15
+MAX_GEOMETRY_GAP_SECONDS = 0.15
+MIN_MOVEMENT_SECONDS = 0.75
+MIN_EXCURSION_SECONDS = 0.3
 STILL_SECONDS = 0.25
 STILL_RANGE_DEG = 3.0
 MIN_EXCURSION_DEG = 5.0
 RETURN_TOLERANCE_DEG = 3.0
 RETURN_HOLD_SECONDS = 0.15
+RETURN_EXCURSION_FRACTION = 0.15
+MIN_MOVEMENT_CLUSTER_RATIO = 3.0
 MIN_REPETITIONS_FOR_COMPARISON = 3
 MIN_COVERAGE_FOR_COMPARISON = 0.7
 THRESHOLD_DEG = 59.1
@@ -80,7 +87,8 @@ def _point(kp, name: str, width: int, height: int):
     return p[:2], None
 
 
-def calculate_external_rotation(kp, side: str, width: int, height: int) -> dict:
+def calculate_external_rotation(kp, side: str, width: int, height: int,
+                                reference_length_px: float | None = None) -> dict:
     """Return angle or missing with auditable geometry; never clip asin inputs."""
     if side not in ("left", "right"):
         raise ValueError("측정 팔은 left/right이어야 합니다.")
@@ -95,7 +103,9 @@ def calculate_external_rotation(kp, side: str, width: int, height: int) -> dict:
     result = {"angle_deg": None, "reasons": reasons, "projection_px": None,
               "reference_length_px": None, "projection_ratio": None,
               "forearm_vertical_ratio": None, "reference_horizontal_ratio": None,
-              "upperarm_horizontal_ratio": None, "shoulder_vertical_ratio": None}
+              "upperarm_horizontal_ratio": None, "shoulder_vertical_ratio": None,
+              "upperarm_direction_deg": None, "motion_phase_deg": None,
+              "motion_reference_length_px": None}
     if reasons:
         return result
     shoulder, elbow, wrist = (points[f"{side}_{part}"] for part in ("shoulder", "elbow", "wrist"))
@@ -110,13 +120,22 @@ def calculate_external_rotation(kp, side: str, width: int, height: int) -> dict:
     # Anatomical shoulder ordering sets outward direction even for mirrored pixels.
     direction = 1.0 if shoulder[0] > other_shoulder[0] else -1.0
     projection = float(wrist[0] - elbow[0]) * direction
-    ratio = projection / reference_length
-    result.update(projection_px=projection, reference_length_px=reference_length,
+    scale = reference_length if reference_length_px is None else reference_length_px
+    if not math.isfinite(scale) or scale < MIN_SEGMENT_PIXELS:
+        reasons.append("external_rotation_geometry_too_small")
+        return result
+    ratio = projection / scale
+    result.update(projection_px=projection, reference_length_px=scale,
                   projection_ratio=ratio,
                   forearm_vertical_ratio=abs(float(wrist[1] - elbow[1])) / reference_length,
                   reference_horizontal_ratio=abs(float(reference[0])) / reference_length,
                   upperarm_horizontal_ratio=abs(float(upperarm[0])) / upperarm_length,
-                  shoulder_vertical_ratio=abs(float(shoulder[1] - other_shoulder[1])) / shoulder_width)
+                  shoulder_vertical_ratio=abs(float(shoulder[1] - other_shoulder[1])) / shoulder_width,
+                  upperarm_direction_deg=math.degrees(math.atan2(direction * float(upperarm[0]), float(upperarm[1]))),
+                  # Monotonic projection signal for cycle timing ONLY. It is
+                  # not an external-rotation angle and never replaces asin.
+                  motion_phase_deg=math.degrees(math.atan2(projection, scale)),
+                  motion_reference_length_px=scale)
     if abs(ratio) > 1.0:
         reasons.append("external_rotation_projection_out_of_domain")
     if result["forearm_vertical_ratio"] > MAX_FOREARM_VERTICAL_RATIO:
@@ -128,8 +147,9 @@ def calculate_external_rotation(kp, side: str, width: int, height: int) -> dict:
     if other_upperarm_length < MIN_SEGMENT_PIXELS or other_upperarm[1] <= 0 or abs(float(other_upperarm[0])) / max(other_upperarm_length, 1e-6) > MAX_UPPERARM_HORIZONTAL_RATIO:
         if "external_rotation_reference_arm_not_hanging" not in reasons:
             reasons.append("external_rotation_reference_arm_not_hanging")
-    if upperarm[1] <= 0 or result["upperarm_horizontal_ratio"] > MAX_UPPERARM_HORIZONTAL_RATIO:
-        reasons.append("external_rotation_upperarm_not_at_side")
+    if upperarm[1] <= 0:
+        reasons.append("external_rotation_upperarm_not_down")
+        result["motion_phase_deg"] = None
     if result["shoulder_vertical_ratio"] > MAX_SHOULDER_VERTICAL_RATIO:
         reasons.append("external_rotation_shoulders_or_camera_tilted")
     if shoulder_width / upperarm_length < MIN_SHOULDER_UPPERARM_RATIO:
@@ -139,9 +159,82 @@ def calculate_external_rotation(kp, side: str, width: int, height: int) -> dict:
     return result
 
 
+class ExternalRotationTracker:
+    """Stabilize visible coordinates before geometry, without filling detections.
+
+    Raw confidence/visibility checks always run first. All history is discarded
+    at tracking loss, discontinuity or an abrupt scale change. Reference length
+    uses only observations of a hanging contralateral arm, never the selected
+    arm's projection (which would force out-of-domain ratios into range).
+    """
+
+    def __init__(self, side: str, width: int, height: int):
+        self.side, self.width, self.height = side, width, height
+        self.coordinates, self.lengths = deque(), deque()
+        self.previous_time = self.previous_duration = None
+        self.motion_reference_length = None
+
+    def reset(self):
+        self.coordinates.clear()
+        self.lengths.clear()
+        self.motion_reference_length = None
+
+    def update(self, kp, timestamp: float, duration: float, tracking_reason=None) -> dict:
+        raw = calculate_external_rotation(kp, self.side, self.width, self.height)
+        discontinuity = self.previous_time is not None and (
+            timestamp <= self.previous_time or timestamp - self.previous_time >= MAX_GAP_SECONDS
+            or self.previous_duration >= MAX_GAP_SECONDS)
+        self.previous_time, self.previous_duration = timestamp, duration
+        invalid_detection = any(not r.startswith("external_rotation_") for r in raw["reasons"])
+        if discontinuity or invalid_detection or tracking_reason:
+            self.reset()
+        if invalid_detection or tracking_reason:
+            geometry = {**raw, "reasons": list(raw["reasons"]), "raw_geometry": raw}
+            if tracking_reason:
+                geometry["reasons"].append(tracking_reason)
+                geometry["angle_deg"] = None
+                geometry["motion_phase_deg"] = None
+            return geometry
+
+        raw_length = raw["reference_length_px"]
+        scale_discontinuity = False
+        if raw_length is not None and self.lengths:
+            previous_length = float(np.median([length for _, length in self.lengths]))
+            if abs(raw_length / previous_length - 1) > MAX_REFERENCE_CHANGE_RATIO:
+                scale_discontinuity = True
+                self.reset()
+        self.coordinates.append((timestamp, np.array(kp, dtype=float, copy=True)))
+        while self.coordinates and timestamp - self.coordinates[0][0] > SMOOTH_WINDOW_SECONDS:
+            self.coordinates.popleft()
+        stabilized = np.array(kp, dtype=float, copy=True)
+        stabilized[:, :2] = np.median([points[:, :2] for _, points in self.coordinates], axis=0)
+        geometry = calculate_external_rotation(stabilized, self.side, self.width, self.height)
+        # A current reference-arm violation must not be hidden by old length data.
+        if "external_rotation_reference_arm_not_hanging" in raw["reasons"]:
+            self.lengths.clear()
+        elif geometry["reference_length_px"] is not None and "external_rotation_reference_arm_not_hanging" not in geometry["reasons"]:
+            self.lengths.append((timestamp, geometry["reference_length_px"]))
+        while self.lengths and timestamp - self.lengths[0][0] > REFERENCE_WINDOW_SECONDS:
+            self.lengths.popleft()
+        if self.lengths:
+            geometry = calculate_external_rotation(stabilized, self.side, self.width, self.height,
+                reference_length_px=float(np.median([length for _, length in self.lengths])))
+        # Cycle timing uses a fixed scale for this uninterrupted track. Moving
+        # only the reference arm must not manufacture a test-arm excursion.
+        if self.motion_reference_length is None and self.lengths:
+            self.motion_reference_length = float(np.median([length for _, length in self.lengths]))
+        geometry["motion_reference_length_px"] = self.motion_reference_length
+        if geometry["motion_phase_deg"] is not None:
+            geometry["motion_phase_deg"] = (math.degrees(math.atan2(geometry["projection_px"], self.motion_reference_length))
+                if self.motion_reference_length is not None and not scale_discontinuity else None)
+        geometry["raw_geometry"] = raw
+        return geometry
+
+
 def add_time_series(rows: list[dict]) -> None:
     """Short causal medians; reset on every unavailable sample or timestamp gap."""
     history = deque()
+    phase_history = deque()
     previous = None
     for row in rows:
         t, value = row["time_s"], row["raw"].get(METRIC)
@@ -149,11 +242,31 @@ def add_time_series(rows: list[dict]) -> None:
                                        or previous["duration_s"] >= MAX_GAP_SECONDS)
         if gap or value is None:
             history.clear()
+        phase = row.get("geometry", {}).get("motion_phase_deg") if "geometry" in row else value
+        if gap or phase is None:
+            phase_history.clear()
+        if phase is not None:
+            phase_history.append((t, phase))
+            while phase_history and t - phase_history[0][0] > SMOOTH_WINDOW_SECONDS:
+                phase_history.popleft()
+        row["motion_phase"] = float(np.median([x[1] for x in phase_history])) if phase_history else None
         if value is not None:
             history.append((t, value))
             while history and t - history[0][0] > SMOOTH_WINDOW_SECONDS:
                 history.popleft()
         row["smooth"] = {METRIC: float(np.median([x[1] for x in history])) if history else None}
+        # A median immediately after a missing sample can contain just one
+        # angle. Keep it in the trace, but do not promote it to a repetition's
+        # maximum until a complete, continuously valid window supports it.
+        # The phase window must contain those same valid observations: phase
+        # history deliberately survives geometry failures while angle history
+        # does not, so their delays can differ during reacquisition.
+        row["angle_support_seconds"] = (max(0., t + min(row["duration_s"], MAX_GAP_SECONDS)
+            - history[0][0]) if history else 0.)
+        row["angle_supported"] = bool(len(history) >= 2 and phase_history
+            and 0 < row["duration_s"] < MAX_GAP_SECONDS
+            and row["angle_support_seconds"] >= SMOOTH_WINDOW_SECONDS - 1e-6
+            and history[0][0] <= phase_history[0][0] + 1e-9)
         row["velocity"] = {"raw": {METRIC: None}, "smooth": {METRIC: None}}
         row["velocity_reason"] = "missing_or_discontinuous_samples"
         if previous is not None and not gap and value is not None and previous["raw"].get(METRIC) is not None:
@@ -166,65 +279,168 @@ def add_time_series(rows: list[dict]) -> None:
 
 
 def detect_repetitions(rows: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Observed excursion and return, independent of any diagnostic angle.
+    """Detect observed projection cycles independently of measurable peak angle.
 
-    Any unavailable frame breaks an attempt rather than silently bridging its
-    peak. A stable starting pose is required again after missing observations.
+    atan(p/L) is only a monotonic timing signal, never a replacement angle.
+    Missing landmarks/time still break a cycle. Geometry failures retain their
+    missing angle and can make a completed cycle's peak unmeasurable.
     """
     reps, attempts, still = [], [], deque()
     base, active, previous, return_since = None, None, None, None
-    recovery_ceiling = None
+    recovery_ceiling, recovery_attempt, pending = None, None, None
+    transient_geometry = {
+        "external_rotation_forearm_not_horizontal",
+        "external_rotation_reference_arm_not_hanging",
+        "external_rotation_shoulders_or_camera_tilted",
+        "external_rotation_front_view_not_established",
+    }
+
+    def phase(row):
+        return row.get("motion_phase", row["smooth"].get(METRIC))
+
+    def measured(row):
+        return row["smooth"].get(METRIC)
+
+    def upperarm(row):
+        return row.get("geometry", {}).get("upperarm_direction_deg")
+
+    def observe(row):
+        if phase(row) > phase(active["peak"]):
+            active["peak"] = row
+        if measured(row) is None:
+            active["missing_angle_seconds"] += row["duration_s"]
+        elif active["angle_peak"] is None or measured(row) > measured(active["angle_peak"]):
+            active["angle_peak"] = row
+        if measured(row) is not None and row.get("angle_supported", False):
+            active["supported_phase_peak"] = max(active["supported_phase_peak"], phase(row))
+            if active["supported_angle_peak"] is None or measured(row) > measured(active["supported_angle_peak"]):
+                active["supported_angle_peak"] = row
+        if upperarm(row) is not None and active["upperarm_start"] is not None:
+            active["upperarm_change"] = max(active["upperarm_change"], abs(upperarm(row) - active["upperarm_start"]))
 
     def finish(end: dict, status: str, reason: str | None):
-        nonlocal active, return_since
+        nonlocal active, return_since, pending
         if active is None:
+            pending = None
             return
         start, peak = active["start"], active["peak"]
+        if status == "completed":
+            if (end["time_s"] - active["motion_start"] < MIN_MOVEMENT_SECONDS
+                    or active["excursion_seconds"] < MIN_EXCURSION_SECONDS):
+                status, reason = "excluded", "external_rotation_motion_too_brief"
+            elif any(max(g["before_angle_deg"], g["after_angle_deg"]) >= phase(peak) - STILL_RANGE_DEG
+                     for g in active["gaps"]):
+                status, reason = "excluded", "external_rotation_invalid_frame_in_attempt"
+        angle_peak = active["angle_peak"]
+        observed_peak = measured(angle_peak) if angle_peak is not None else None
+        # Missing angles at a LOWER projection do not erase a later, observed
+        # maximum. Require continuous angle support at the highest observed
+        # projection instead of rejecting any missing sample within 3 degrees.
+        # A higher unmeasurable projection still withholds the peak; we never
+        # interpolate missing angles or clip out-of-domain asin inputs.
+        peak_measurable = (active["supported_angle_peak"] is not None
+            and active["supported_phase_peak"] >= phase(peak) - 1e-9)
+        peak_sample = active["supported_angle_peak"] if peak_measurable else angle_peak
+        supported_peak = measured(peak_sample) if peak_sample is not None else None
+        warnings = []
+        if active["gaps"]:
+            warnings.append("external_rotation_bridged_geometry_gap")
+        if active["missing_angle_seconds"] > 0:
+            warnings.append("external_rotation_angle_samples_missing")
+        if not peak_measurable:
+            warnings.append("external_rotation_peak_not_measurable")
+        peak_sample = peak_sample if peak_sample is not None else peak
         attempt = {"attempt_no": len(attempts) + 1, "status": status, "reason": reason,
                    "start_frame": start["frame"], "end_frame": end["frame"],
                    "start_time_s": start["time_s"], "end_time_s": end["time_s"],
-                   "peak_frame": peak["frame"], "peak_time_s": peak["time_s"],
-                   "peak_angle_deg": peak["smooth"][METRIC], "baseline_angle_deg": active["baseline"],
-                   "excursion_deg": peak["smooth"][METRIC] - active["baseline"]}
+                   "peak_frame": peak_sample["frame"], "peak_time_s": peak_sample["time_s"],
+                   "peak_angle_deg": supported_peak, "observed_peak_angle_deg": observed_peak,
+                   "observed_peak_frame": angle_peak["frame"] if angle_peak is not None else None,
+                   "observed_peak_time_s": angle_peak["time_s"] if angle_peak is not None else None,
+                   "baseline_angle_deg": active["angle_baseline"],
+                   "excursion_deg": supported_peak - active["angle_baseline"] if supported_peak is not None and active["angle_baseline"] is not None else None,
+                   "phase_excursion_deg": phase(peak) - active["baseline"],
+                   "phase_peak_frame": peak["frame"], "phase_peak_time_s": peak["time_s"],
+                   "phase_reference": "atan_projection_timing_only",
+                   "peak_measurable": peak_measurable, "quality_warnings": warnings,
+                   "peak_support": {"method": "continuous_valid_angle_window",
+                       "minimum_window_seconds": SMOOTH_WINDOW_SECONDS,
+                       "sample_window_seconds": peak_sample.get("angle_support_seconds", 0.),
+                       "phase_peak_observed": active["supported_phase_peak"] >= phase(peak) - 1e-9},
+                   "missing_angle_seconds": active["missing_angle_seconds"],
+                   "geometry_gaps": active["gaps"],
+                   "posture": {"reference": "observed_starting_pose",
+                       "baseline_upperarm_deg": active["upperarm_start"],
+                       "max_upperarm_change_deg": active["upperarm_change"] if active["upperarm_start"] is not None else None,
+                       "peak_upperarm_change_deg": upperarm(peak) - active["upperarm_start"] if upperarm(peak) is not None and active["upperarm_start"] is not None else None}}
         attempts.append(attempt)
         if status == "completed":
-            rep = {**attempt, "rep_no": len(reps) + 1, "global_peak_frame": peak["frame"],
-                   "global_peak_time_s": peak["time_s"], "relative_peak_frame": None,
-                   "repetition_reference": METRIC, "metrics": {}}
-            for name in (*LEGACY_METRICS, METRIC):
-                valid = name == METRIC
-                rep["metrics"][name] = {"value": peak["smooth"][METRIC] if valid else None,
-                    "baseline": active["baseline"] if valid else None, "change": None,
-                    "valid": valid, "reason": None if valid else "not_applicable_to_external_rotation",
-                    "sample_frame": peak["frame"] if valid else None,
-                    "sample_time_s": peak["time_s"] if valid else None, "sample_reference": METRIC}
+            rep = {**attempt, "rep_no": len(reps) + 1, "global_peak_frame": peak_sample["frame"],
+                   "global_peak_time_s": peak_sample["time_s"],
+                   "repetition_reference": MOTION_REFERENCE, "metrics": {}}
+            rep["metrics"][METRIC] = {"value": supported_peak if peak_measurable else None,
+                "baseline": active["angle_baseline"], "change": None,
+                "valid": peak_measurable, "reason": None if peak_measurable else "external_rotation_peak_not_measurable",
+                "sample_frame": peak_sample["frame"], "sample_time_s": peak_sample["time_s"], "sample_reference": METRIC}
             reps.append(rep)
-        active, return_since = None, None
+        active, return_since, pending = None, None, None
+
+    def interrupt(row: dict, reason: str):
+        nonlocal recovery_ceiling, recovery_attempt, base
+        interrupted = active is not None
+        if active is not None:
+            recovery_ceiling = active["baseline"] + max(RETURN_TOLERANCE_DEG,
+                (phase(active["peak"]) - active["baseline"]) * RETURN_EXCURSION_FRACTION)
+        elif base is not None:
+            recovery_ceiling = base["angle"] + RETURN_TOLERANCE_DEG
+        finish(row, "excluded", reason)
+        if interrupted:
+            recovery_attempt = attempts[-1]
+        still.clear()
+        base = None
 
     for row in rows:
-        t, angle = row["time_s"], row["smooth"].get(METRIC)
+        t, angle = row["time_s"], phase(row)
         gap = previous is not None and (t <= previous["time_s"] or t - previous["time_s"] >= MAX_GAP_SECONDS
                                        or previous["duration_s"] >= MAX_GAP_SECONDS)
-        if gap or angle is None:
-            if active is not None:
-                recovery_ceiling = active["baseline"] + RETURN_TOLERANCE_DEG
-            elif base is not None:
-                recovery_ceiling = base["angle"] + RETURN_TOLERANCE_DEG
-            finish(previous or row, "excluded", "external_rotation_tracking_gap" if gap else "external_rotation_invalid_frame_in_attempt")
-            still.clear()
-            base = None
+        if gap:
+            interrupt(previous or row, "external_rotation_tracking_gap")
+        if angle is None:
+            reasons = set(row["reasons"].get(METRIC, []))
+            if not gap and active is not None and reasons and reasons <= transient_geometry:
+                if pending is None:
+                    pending = {"time_s": t, "start_frame": row["frame"], "before_angle_deg": phase(previous)}
+                return_since = None
+                if t + row["duration_s"] - pending["time_s"] <= MAX_GEOMETRY_GAP_SECONDS + 1e-9:
+                    previous = row
+                    continue
+            interrupt(row, "external_rotation_invalid_frame_in_attempt")
             previous = row
             continue
+        if pending is not None:
+            if t - pending["time_s"] > MAX_GEOMETRY_GAP_SECONDS + 1e-9:
+                interrupt(previous or row, "external_rotation_invalid_frame_in_attempt")
+            else:
+                active["gaps"].append({"start_frame": pending["start_frame"], "end_frame": previous["frame"],
+                    "duration_s": t - pending["time_s"], "before_angle_deg": pending["before_angle_deg"], "after_angle_deg": angle})
+                pending = None
         previous = row
-        # An interrupted excursion must return to its observed start before a
-        # new cycle can begin. A reacquired mid-excursion plateau is not a start.
         if recovery_ceiling is not None and angle > recovery_ceiling:
+            if recovery_attempt is not None:
+                recovery_attempt.update(end_frame=row["frame"], end_time_s=t)
+                if measured(row) is not None and (recovery_attempt["peak_angle_deg"] is None or measured(row) > recovery_attempt["peak_angle_deg"]):
+                    recovery_attempt.update(peak_frame=row["frame"], peak_time_s=t, peak_angle_deg=measured(row),
+                        observed_peak_frame=row["frame"], observed_peak_time_s=t, observed_peak_angle_deg=measured(row),
+                        excursion_deg=measured(row) - recovery_attempt["baseline_angle_deg"] if recovery_attempt["baseline_angle_deg"] is not None else None)
             still.clear()
             continue
         if active is not None:
-            if angle > active["peak"]["smooth"][METRIC]:
-                active["peak"] = row
-            if angle <= active["baseline"] + RETURN_TOLERANCE_DEG:
+            observe(row)
+            if angle - active["baseline"] >= MIN_EXCURSION_DEG:
+                active["excursion_seconds"] += min(row["duration_s"], MAX_GAP_SECONDS)
+            return_tolerance = max(RETURN_TOLERANCE_DEG,
+                (phase(active["peak"]) - active["baseline"]) * RETURN_EXCURSION_FRACTION)
+            if angle <= active["baseline"] + return_tolerance:
                 if return_since is None:
                     return_since = t
                 if t - return_since >= RETURN_HOLD_SECONDS:
@@ -235,22 +451,47 @@ def detect_repetitions(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                 return_since = None
             continue
         if base is not None and angle - base["angle"] >= MIN_EXCURSION_DEG:
-            active = {"start": base["row"], "baseline": base["angle"], "peak": row}
+            active = {"start": base["row"], "baseline": base["angle"], "angle_baseline": base["measured"],
+                      "peak": row, "angle_peak": None,
+                      "supported_angle_peak": None, "supported_phase_peak": -math.inf,
+                      "missing_angle_seconds": 0., "upperarm_start": base["upperarm"], "upperarm_change": 0.,
+                      "motion_start": t, "excursion_seconds": row["duration_s"], "gaps": []}
+            observe(row)
             still.clear()
             continue
         still.append(row)
         while len(still) > 1 and t - still[1]["time_s"] >= STILL_SECONDS:
             still.popleft()
-        values = [r["smooth"][METRIC] for r in still]
+        values = [phase(r) for r in still]
         if t - still[0]["time_s"] >= STILL_SECONDS and max(values) - min(values) <= STILL_RANGE_DEG:
             candidate = float(np.median(values))
-            # Freeze the start while moving outward: repeatedly updating it
-            # would chase slow motion and erase an otherwise valid excursion.
             if base is None or candidate < base["angle"]:
-                base = {"row": still[0], "angle": candidate}
+                observed_angles = [measured(r) for r in still if measured(r) is not None]
+                observed_upperarms = [upperarm(r) for r in still if upperarm(r) is not None]
+                base = {"row": still[0], "angle": candidate,
+                    "measured": float(np.median(observed_angles)) if observed_angles else None,
+                    "upperarm": float(np.median(observed_upperarms)) if observed_upperarms else None}
             recovery_ceiling = None
+            recovery_attempt = None
     if active is not None:
-        finish(rows[-1], "partial", "external_rotation_return_not_observed")
+        finish(rows[-1], "excluded" if pending is not None else "partial",
+               "external_rotation_invalid_frame_in_attempt" if pending is not None else "external_rotation_return_not_observed")
+
+    # Separate minor motions only when a clear relative gap and repeated larger
+    # cycles exist. No fixed ROM cutoff and no forced/top-three selection.
+    ordered = sorted(reps, key=lambda r: r["phase_excursion_deg"])
+    splits = [(ordered[i]["phase_excursion_deg"] / max(ordered[i-1]["phase_excursion_deg"], 1e-6), i)
+              for i in range(1, len(ordered) - 1)]
+    if splits:
+        ratio, index = max(splits)
+        if ratio >= MIN_MOVEMENT_CLUSTER_RATIO:
+            minor = {r["attempt_no"] for r in ordered[:index]}
+            for attempt in attempts:
+                if attempt["attempt_no"] in minor:
+                    attempt.update(status="excluded", reason="external_rotation_minor_movement")
+            reps = [r for r in reps if r["attempt_no"] not in minor]
+            for number, rep in enumerate(reps, 1):
+                rep["rep_no"] = number
     return reps, attempts
 
 
@@ -263,32 +504,44 @@ def summarize(rows: list[dict], duration: float) -> dict:
         current = current + max(0.0, row["duration_s"]) if row["raw"].get(METRIC) is None or row["duration_s"] >= MAX_GAP_SECONDS else 0.0
         longest = max(longest, current)
     reasons = sorted({reason for row in rows for reason in row["reasons"].get(METRIC, [])}
-                     | {a["reason"] for a in attempts if a["reason"]})
+                     | {a["reason"] for a in attempts if a["reason"]}
+                     | {reason for rep in reps for reason in rep["quality_warnings"]})
     if not reps:
         reasons.append("external_rotation_no_completed_repetitions")
     elif len(reps) < MIN_REPETITIONS_FOR_COMPARISON:
         reasons.append("external_rotation_fewer_than_three_repetitions")
     if coverage < MIN_COVERAGE_FOR_COMPARISON:
         reasons.append("insufficient_valid_duration")
-    value = float(np.mean([rep["metrics"][METRIC]["value"] for rep in reps])) if reps else None
-    status = "unavailable" if value is None else ("available" if len(reps) >= 3 and coverage >= MIN_COVERAGE_FOR_COMPARISON else "caution")
-    quality = {"status": status, "valid_duration_ratio": coverage, "valid_rep_count": len(reps),
+    measured_reps = [rep for rep in reps if rep["metrics"][METRIC]["valid"]]
+    value = float(np.mean([rep["metrics"][METRIC]["value"] for rep in reps])) if reps and len(measured_reps) == len(reps) else None
+    if reps and len(measured_reps) != len(reps):
+        reasons.append("external_rotation_peak_not_measurable")
+    larger_incomplete = [a for a in attempts if a["status"] != "completed"
+        and a["reason"] not in {"external_rotation_motion_too_brief", "external_rotation_minor_movement"}
+        and a["peak_angle_deg"] is not None
+        and a["peak_angle_deg"] > value + max(MIN_EXCURSION_DEG, abs(value) * .25)] if value is not None else []
+    # A low average from minor movements must not stand in for larger cycles
+    # lost by the estimator. Keep all observed attempts for inspection.
+    if any(a["status"] == "excluded" for a in larger_incomplete):
+        value = None
+        reasons.append("external_rotation_unrepresentative_repetitions")
+    elif larger_incomplete:
+        reasons.append("external_rotation_incomplete_larger_attempt")
+    qualified_reps = [r for r in reps if not r["quality_warnings"]]
+    comparison_ready = (value is not None and len(qualified_reps) == len(reps)
+        and len(reps) >= MIN_REPETITIONS_FOR_COMPARISON and coverage >= MIN_COVERAGE_FOR_COMPARISON
+        and not larger_incomplete)
+    status = "unavailable" if value is None else ("available" if comparison_ready else "caution")
+    quality = {"status": status, "valid_duration_ratio": coverage, "valid_rep_count": len(measured_reps),
                "longest_missing_seconds": longest, "reasons": sorted(set(reasons)),
                "baseline_valid": bool(reps), "validation_status": "unvalidated"}
-    metrics = {name: {"value": None, "baseline": None, "change": None,
-               "unit": "ratio" if name == "shoulder_rise_ratio" else "deg", "reference": None,
-               "quality": {**quality, "status": "unavailable", "valid_duration_ratio": 0.0,
-                           "valid_rep_count": 0, "baseline_valid": False,
-                           "reasons": ["not_applicable_to_external_rotation"]}}
-               for name in LEGACY_METRICS}
-    metrics[METRIC] = {"value": value, "baseline": reps[0]["baseline_angle_deg"] if reps else None,
-                       "change": None, "unit": "deg", "reference": REFERENCE, "quality": quality}
+    metrics = {METRIC: {"value": value, "baseline": reps[0]["baseline_angle_deg"] if reps else None,
+                        "change": None, "unit": "deg", "reference": REFERENCE, "quality": quality}}
     candidates = [row for row in rows if row["smooth"].get(METRIC) is not None]
     peak = max(candidates, key=lambda row: row["smooth"][METRIC]) if candidates else None
-    comparison_ready = value is not None and len(reps) >= MIN_REPETITIONS_FOR_COMPARISON and coverage >= MIN_COVERAGE_FOR_COMPARISON
     return {"metrics": metrics, "repetitions": reps, "attempts": attempts,
             "repetition_exclusions": [a for a in attempts if a["status"] != "completed"],
-            "repetition_reference": METRIC, "metric_series": "smooth", "repetition_series": "smooth",
+            "repetition_reference": MOTION_REFERENCE, "metric_series": "smooth", "repetition_series": "smoothed_projection_phase",
             "summary_method": "mean_of_completed_repetition_peaks",
             "baseline_reference": {"pose": "observed_starting_pose", "zero_corrected": False},
             "global_peak": {"frame": peak["frame"], "time_s": peak["time_s"], "value": peak["smooth"][METRIC],
@@ -296,6 +549,8 @@ def summarize(rows: list[dict], duration: float) -> dict:
                             "in_completed_repetition": any(r["start_frame"] <= peak["frame"] <= r["end_frame"] for r in reps)} if peak else None,
             "observed_motion": {"max_angle_deg": peak["smooth"][METRIC] if peak else None,
                                 "tracked_ratio": coverage, "completed_count": len(reps),
+                                "measured_count": len(measured_reps),
+                                "minor_movement_count": sum(a["reason"] == "external_rotation_minor_movement" for a in attempts),
                                 "partial_count": sum(a["status"] == "partial" for a in attempts),
                                 "excluded_count": sum(a["status"] == "excluded" for a in attempts),
                                 "reference": REFERENCE},
@@ -307,8 +562,17 @@ def summarize(rows: list[dict], duration: float) -> dict:
                 "original_performance": {"sensitivity": 1.0, "specificity": .93, "device": "Kinect",
                                          "population": "12_adhesive_capsulitis_shoulders_vs_30_healthy_shoulders",
                                          "scope": "original_study_only_not_this_application"}},
-            "repetition_criteria": {"minimum_excursion_deg": MIN_EXCURSION_DEG,
-                "return_tolerance_deg": RETURN_TOLERANCE_DEG, "starting_still_seconds": STILL_SECONDS,
+            "repetition_criteria": {"minimum_phase_excursion_deg": MIN_EXCURSION_DEG,
+                "phase_return_tolerance_deg": RETURN_TOLERANCE_DEG, "starting_still_seconds": STILL_SECONDS,
+                "minimum_movement_seconds": MIN_MOVEMENT_SECONDS, "minimum_excursion_seconds": MIN_EXCURSION_SECONDS,
+                "max_off_peak_geometry_gap_seconds": MAX_GEOMETRY_GAP_SECONDS,
+                "motion_signal": "atan_projection_timing_only",
+                "return_excursion_fraction": RETURN_EXCURSION_FRACTION,
+                "minimum_cluster_ratio": MIN_MOVEMENT_CLUSTER_RATIO,
+                "minimum_larger_cluster_count": 2,
+                "upperarm_reference": "per_cycle_observed_starting_pose_no_absolute_tilt_cutoff",
+                "peak_measurement": "maximum_continuously_supported_observed_angle",
+                "minimum_peak_support_seconds": SMOOTH_WINDOW_SECONDS,
                 "minimum_repetitions_for_reference_comparison": MIN_REPETITIONS_FOR_COMPARISON,
                 "validation_status": "unvalidated", "interpretation": "engineering_cycle_detection_not_disease_cutoff"},
             "versions": {"model": "rtmpose-l-body7-384-v1", "metric": METRIC_VERSION,
@@ -324,6 +588,7 @@ def analyze_external_rotation_video(video_path: Path, output_dir: Path, side: st
     estimator = estimator if estimator is not None else PoseEstimator()
     if hasattr(estimator, "reset"):
         estimator.reset()
+    tracker = ExternalRotationTracker(side, info.width, info.height)
     rows, fallback, fallback_index, best_raw = [], None, None, -math.inf
     with (output_dir / "keypoints.csv").open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=["frame", "time_s", "keypoint", "x", "y", "score", "tracking_reason"])
@@ -331,10 +596,7 @@ def analyze_external_rotation_video(video_path: Path, output_dir: Path, side: st
         for index, timestamp, duration, frame in iter_frames(video_path, info):
             kp = estimator(frame)
             tracked_reason = getattr(estimator, "last_reason", None)
-            geometry = calculate_external_rotation(kp, side, info.width, info.height)
-            if tracked_reason:
-                geometry["reasons"].append(tracked_reason)
-                geometry["angle_deg"] = None
+            geometry = tracker.update(kp, timestamp, duration, tracked_reason)
             rows.append({"frame": index, "time_s": timestamp, "duration_s": duration,
                          "raw": {METRIC: geometry["angle_deg"]}, "reasons": {METRIC: geometry["reasons"]},
                          "geometry": geometry})
@@ -349,27 +611,34 @@ def analyze_external_rotation_video(video_path: Path, output_dir: Path, side: st
                 progress(min(.99, (timestamp + duration) / info.duration))
     add_time_series(rows)
     geometry_fields = ["projection_px", "reference_length_px", "projection_ratio", "forearm_vertical_ratio",
-                       "reference_horizontal_ratio", "upperarm_horizontal_ratio", "shoulder_vertical_ratio"]
+                       "reference_horizontal_ratio", "upperarm_horizontal_ratio", "shoulder_vertical_ratio",
+                       "upperarm_direction_deg", "motion_phase_deg", "motion_reference_length_px"]
     fields = ["frame", "time_s", "duration_s", "side", "facing_direction", "reference_mode", "repetition_reference",
               f"{METRIC}_raw", f"{METRIC}_smooth", f"{METRIC}_reasons", f"{METRIC}_velocity_raw_deg_s",
-              f"{METRIC}_velocity_smooth_deg_s", f"{METRIC}_velocity_reason", *geometry_fields]
+              f"{METRIC}_velocity_smooth_deg_s", f"{METRIC}_velocity_reason", *geometry_fields,
+              "angle_support_seconds", "angle_supported",
+              "unstabilized_angle_deg", "unstabilized_reasons", *[f"unstabilized_{name}" for name in geometry_fields]]
     with (output_dir / "frames.csv").open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         for row in rows:
             writer.writerow({"frame": row["frame"], "time_s": row["time_s"], "duration_s": row["duration_s"],
-                "side": side, "facing_direction": facing_direction, "reference_mode": "none", "repetition_reference": METRIC,
+                "side": side, "facing_direction": facing_direction, "reference_mode": "none", "repetition_reference": MOTION_REFERENCE,
                 f"{METRIC}_raw": row["raw"][METRIC], f"{METRIC}_smooth": row["smooth"][METRIC],
                 f"{METRIC}_reasons": ";".join(row["reasons"][METRIC]),
                 f"{METRIC}_velocity_raw_deg_s": row["velocity"]["raw"][METRIC],
                 f"{METRIC}_velocity_smooth_deg_s": row["velocity"]["smooth"][METRIC],
                 f"{METRIC}_velocity_reason": row["velocity_reason"],
-                **{name: row["geometry"][name] for name in geometry_fields}})
+                "angle_support_seconds": row["angle_support_seconds"], "angle_supported": row["angle_supported"],
+                **{name: row["geometry"][name] for name in geometry_fields},
+                "unstabilized_angle_deg": row["geometry"]["raw_geometry"]["angle_deg"],
+                "unstabilized_reasons": ";".join(row["geometry"]["raw_geometry"]["reasons"]),
+                **{f"unstabilized_{name}": row["geometry"]["raw_geometry"][name] for name in geometry_fields}})
     result = summarize(rows, info.duration)
     artifacts = {"keypoints": "keypoints.csv", "frames": "frames.csv", "repetitions": "repetitions.json",
                  "attempts": "attempts.json", "result": "result.json"}
     selected = None
-    if result["repetitions"]:
+    if result["repetitions"] and result["metrics"][METRIC]["value"] is not None:
         value = result["metrics"][METRIC]["value"]
         selected = min(result["repetitions"], key=lambda rep: abs(rep["peak_angle_deg"] - value))["peak_frame"]
     elif result["global_peak"]:
@@ -402,12 +671,16 @@ def analyze_external_rotation_video(video_path: Path, output_dir: Path, side: st
         artifacts=artifacts, artifact_warnings=warnings, representative_frame=representative_index,
         representative_peak_frame=selected if decoded_peak else None, representative_reference=METRIC,
         representative_series="smooth" if decoded_peak else "raw",
-        representative_is_completed_rep_peak=decoded_peak and any(r["peak_frame"] == selected for r in result["repetitions"]),
+        representative_is_completed_rep_peak=decoded_peak and any(r["peak_frame"] == selected and r["peak_measurable"] for r in result["repetitions"]),
         packages=packages, model_manifest=getattr(estimator, "manifest", None), limitations=LIMITATIONS,
         geometry_criteria={"confidence": CONFIDENCE, "min_segment_pixels": MIN_SEGMENT_PIXELS,
+            "coordinate_median_seconds": SMOOTH_WINDOW_SECONDS, "reference_median_seconds": REFERENCE_WINDOW_SECONDS,
+            "max_reference_change_ratio": MAX_REFERENCE_CHANGE_RATIO,
             "max_forearm_vertical_ratio": MAX_FOREARM_VERTICAL_RATIO,
             "max_reference_horizontal_ratio": MAX_REFERENCE_HORIZONTAL_RATIO,
-            "max_upperarm_horizontal_ratio": MAX_UPPERARM_HORIZONTAL_RATIO,
+            "max_reference_upperarm_horizontal_ratio": MAX_UPPERARM_HORIZONTAL_RATIO,
+            "tested_upperarm_reference": "observed_starting_pose",
+            "tested_upperarm_absolute_tilt_cutoff": None,
             "max_shoulder_vertical_ratio": MAX_SHOULDER_VERTICAL_RATIO,
             "min_shoulder_upperarm_ratio": MIN_SHOULDER_UPPERARM_RATIO,
             "validation_status": "unvalidated"})

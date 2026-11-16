@@ -1,9 +1,8 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { CAPTURE_PROTOCOL, FLEXION_MAX_REPETITIONS, isExternalRotation, isFrontView, type CaptureReferenceMode } from '../lib/capture-protocol';
+import { CAPTURE_PROTOCOL, FLEXION_MAX_REPETITIONS, isExternalRotation, isFrontView } from '../lib/capture-protocol';
 import { theme } from '../theme';
 
 type Props = {
-  referenceMode?: CaptureReferenceMode;
   movementId?: string;
   side?: 'left' | 'right';
   appearance?: 'light' | 'dark';
@@ -21,7 +20,7 @@ export function CaptureInstructions({ movementId, side, appearance = 'light', co
   };
   const arm = side === 'left' ? '왼팔' : side === 'right' ? '오른팔' : '측정할 팔';
   const items = isExternalRotation(movementId) ? [
-    { title: '정면 약 2m · 렌즈는 팔꿈치 높이', body: '전면 카메라를 세로로 수평 고정해요. 머리부터 골반, 양쪽 손목과 이동 경로가 모두 보여야 해요.' },
+    { title: '정면 약 2m · 렌즈는 팔꿈치 높이', body: '후면 카메라를 세로로 수평 고정해요. 머리부터 골반, 양쪽 손목과 이동 경로가 모두 보여야 해요.' },
     { title: `${arm}의 팔꿈치를 90°로 굽혀 옆구리에 붙여요.`, body: '엄지는 위로, 아래팔은 편안한 시작 위치에 두세요. 반대 팔은 곧게 내려요. 옆모습으로 팔꿈치 자세를 직접 확인한 뒤 정면으로 돌아와요.' },
     { title: '몸통을 정면으로 두고 바깥으로 3회', body: '시작 자세에서 3초 멈춘 뒤 손을 바깥으로 돌리고 돌아와요. 팔꿈치 위치를 유지하고, 통증으로 멈췄다면 촬영 뒤 기록해 주세요.' },
   ] : !front ? [

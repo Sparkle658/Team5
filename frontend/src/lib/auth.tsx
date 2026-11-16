@@ -10,13 +10,14 @@ import { memberScope } from './auth-scope';
 import { createWriteQueue } from './recording-helpers';
 import { memberWriteQueue } from './member-storage';
 import type { AuthResult, Member } from './types';
+import { isValidProfile, type RomProfile } from './rom-assessment';
 
 type Status = 'loading' | 'authenticated' | 'anonymous' | 'offline';
 type StoredSession = { kind: 'active' | 'signed_out'; session: AuthResult };
 type AuthContextValue = {
   user: Member | null; status: Status; error: string; scopeKey: string | null;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, nickname: string) => Promise<void>;
+  register: (email: string, password: string, nickname: string, profile: RomProfile) => Promise<void>;
   logout: () => Promise<void>; retryRestore: () => Promise<void>;
   updateNickname: (nickname: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -160,11 +161,12 @@ export function AuthProvider({ children }: PropsWithChildren) {
     await flushSignedOut();
     await accept(await loginMember(email.trim().toLowerCase(), password));
   });
-  const register = (email: string, password: string, nickname: string) => exclusive(async () => {
+  const register = (email: string, password: string, nickname: string, profile: RomProfile) => exclusive(async () => {
     validatePassword(password);
     const name = validateNickname(nickname);
+    if (!isValidProfile(profile)) throw new Error('출생연도와 성별을 확인해 주세요.');
     await flushSignedOut();
-    await accept(await registerMember(email.trim().toLowerCase(), password, name));
+    await accept(await registerMember(email.trim().toLowerCase(), password, name, profile));
   });
   const logout = () => exclusive(async () => {
     const previous = session.current;
