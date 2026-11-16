@@ -10,6 +10,8 @@ import {
   setPreRecordingPainPresence,
   setPreRecordingPainScore,
   setAfterPain,
+  setArmTinglingPresence,
+  setArmTinglingScore,
   setNeckPainPresence,
   setShoulderPainPresence,
   shoulderPainPresence,
@@ -138,6 +140,64 @@ test('neck presence displays an unscored answer and discards the previous score 
     assert.equal(next.neck_pain, answer);
     assert.deepEqual(next.group_pain, { back: 4 });
     assert.equal(setNeckPainPresence(next, true).group_pain.neck, undefined);
+  }
+});
+
+test('arm tingling presence never invents a score for a new or legacy response', () => {
+  assert.equal(newSymptoms().arm_tingling_score, null);
+  const legacy: Symptoms = { ...newSymptoms(), arm_tingling: true, notes: '기존 기록' };
+  delete legacy.arm_tingling_score;
+  const confirmed = setArmTinglingPresence(legacy, true);
+  assert.equal(confirmed.arm_tingling, true);
+  assert.equal(confirmed.arm_tingling_score, null);
+  assert.equal(confirmed.notes, '기존 기록');
+  assert.equal(Object.hasOwn(legacy, 'arm_tingling_score'), false);
+  assert.equal(JSON.parse(JSON.stringify(confirmed)).arm_tingling_score, null);
+
+  const frozen = snapshotSubmission({ symptoms: legacy }, null);
+  const edited = { symptoms: setArmTinglingScore(legacy, 6) };
+  assert.equal(Object.hasOwn(snapshotSubmission(edited, frozen).symptoms, 'arm_tingling_score'), false);
+});
+
+test('arm tingling score, absence and unknown remain distinct through answer changes', () => {
+  const scored = setArmTinglingScore(newSymptoms(), 6);
+  assert.equal(scored.arm_tingling, true);
+  assert.equal(scored.arm_tingling_score, 6);
+  assert.equal(setArmTinglingPresence(scored, true).arm_tingling_score, 6);
+
+  const absent = setArmTinglingPresence(scored, false);
+  assert.equal(absent.arm_tingling, false);
+  assert.equal(absent.arm_tingling_score, 0);
+  const presentAgain = setArmTinglingPresence(absent, true);
+  assert.equal(presentAgain.arm_tingling, true);
+  assert.equal(presentAgain.arm_tingling_score, null);
+  const unknown = setArmTinglingPresence(scored, null);
+  assert.equal(unknown.arm_tingling, null);
+  assert.equal(unknown.arm_tingling_score, null);
+  assert.equal(scored.arm_tingling_score, 6);
+  assert.equal(setArmTinglingScore(scored, 0).arm_tingling, false);
+  assert.equal(setArmTinglingScore(scored, null).arm_tingling, null);
+  assert.equal(setArmTinglingScore(scored, 10).arm_tingling_score, 10);
+});
+
+test('another recording or imported video clears the previous arm tingling severity', () => {
+  const original = setArmTinglingScore(newSymptoms(), 5);
+  for (const next of [
+    clearPostRecordingSymptoms(original),
+    clearRecordingSymptoms(original),
+    bindRecordingSymptoms(original, { present: false, pain: 0, recordedAt: time }, 'camera'),
+    bindRecordingSymptoms(original, undefined, 'library'),
+  ]) {
+    assert.equal(next.arm_tingling, null);
+    assert.equal(next.arm_tingling_score, null);
+  }
+  assert.equal(original.arm_tingling, true);
+  assert.equal(original.arm_tingling_score, 5);
+});
+
+test('arm tingling severity accepts only 0–10 integers or an unanswered value', () => {
+  for (const score of [-1, 11, 1.5, NaN, Infinity]) {
+    assert.throws(() => setArmTinglingScore(newSymptoms(), score), RangeError);
   }
 });
 

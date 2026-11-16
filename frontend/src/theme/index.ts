@@ -9,7 +9,7 @@ function alpha(hex: string, opacity: number): string {
   return `rgba(${channels.join(', ')}, ${opacity})`;
 }
 
-// Keep each existing numeric value. Geometry and video/SVG coordinates stay local.
+// Numeric compatibility tokens remain available for camera and chart geometry.
 const fontSize = {
   9: tokens.typography['size-9'].fontSize,
   10: tokens.typography['size-10'].fontSize,
@@ -27,6 +27,7 @@ const fontSize = {
   24: tokens.typography['size-24'].fontSize,
   27: tokens.typography['size-27'].fontSize,
   28: tokens.typography['size-28'].fontSize,
+  40: tokens.typography['size-40'].fontSize,
   64: tokens.typography['size-64'].fontSize,
 } as const;
 const fontWeight = {
@@ -44,7 +45,10 @@ const lineHeight = {
   21: tokens.typography['line-21'].lineHeight,
   22: tokens.typography['line-22'].lineHeight,
   23: tokens.typography['line-23'].lineHeight,
+  24: tokens.typography['line-24'].lineHeight,
   26: tokens.typography['line-26'].lineHeight,
+  28: tokens.typography['line-28'].lineHeight,
+  48: tokens.typography['line-48'].lineHeight,
 } as const;
 
 export const theme = {
@@ -106,9 +110,19 @@ export const theme = {
       legacy: p['data-trend-arm-text'],
     },
     change: {
+      positive: p['data-change-positive'],
+      negative: p['data-change-negative'],
+      neutral: p['data-change-neutral'],
       onDark: p['data-change-on-dark'],
       surface: alpha(p['data-change-highlight'], 0.2),
     },
+  },
+  // 기존 비교·권고 단계의 카드 색상. 통증·추이·오류 토큰과 독립적으로 유지한다.
+  coreResult: {
+    blue: component['core-result-blue'],
+    yellow: component['core-result-yellow'],
+    red: component['core-result-red'],
+    unrated: component['core-result-unrated'],
   },
   feedback: {
     error: component['feedback-error'],
@@ -137,11 +151,27 @@ export const theme = {
     region: p['control-outline'],
   },
   elevation: {
-    small: { shadowColor: p.navy, shadowOpacity: 0.06, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-    soft: { shadowColor: p.navy, shadowOpacity: 0.05, shadowRadius: 15, shadowOffset: { width: 0, height: 6 }, elevation: 2 },
-    primary: { shadowColor: p.primary, shadowOpacity: 0.25, shadowRadius: 12, shadowOffset: { width: 0, height: 8 }, elevation: 6 },
-    segment: { shadowColor: p.navy, shadowOpacity: 0.08, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-    dark: { shadowColor: p.navy, shadowOpacity: 0.16, shadowRadius: 15, shadowOffset: { width: 0, height: 12 }, elevation: 6 },
+    small: { shadowColor: p.navy, shadowOpacity: 0.03, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
+    soft: { shadowColor: p.navy, shadowOpacity: 0.03, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
+    primary: { shadowColor: p.primary, shadowOpacity: 0, shadowRadius: 0, shadowOffset: { width: 0, height: 0 }, elevation: 0 },
+    segment: { shadowColor: p.navy, shadowOpacity: 0.03, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
+    dark: { shadowColor: p.navy, shadowOpacity: 0, shadowRadius: 0, shadowOffset: { width: 0, height: 0 }, elevation: 0 },
+  },
+  ui: {
+    screenPadding: tokens.spacing[20],
+    sectionGap: tokens.spacing[24],
+    cardPadding: component.card.padding,
+    cardRadius: component.card.borderRadius,
+    controlRadius: component.input.borderRadius,
+    controlHeight: component['button-primary'].height,
+    rowHeight: tokens.spacing[56],
+    navHeight: tokens.spacing[64],
+    titleSize: fontSize[24],
+    sectionTitleSize: fontSize[18],
+    bodySize: fontSize[16],
+    captionSize: fontSize[14],
+    resultSize: fontSize[40],
+    iconSize: fontSize[22],
   },
   fontSize,
   fontWeight,

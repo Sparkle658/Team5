@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowLeft, ChevronRight } from 'lucide-react-native';
-import { Button, Card, ErrorText, Field, styles } from './ui';
+import { ArrowLeft } from 'lucide-react-native';
+import { Button, Card, ErrorText, Field, ListRow, styles } from './ui';
 import { PasswordField, validateNewPassword } from './AuthScreens';
+import { PeerProfileFields, profileFromFields } from './PeerProfileFields';
 import { useAuth } from '../lib/auth';
+import { useRomProfile } from '../lib/rom-profile';
+import type { RomSex } from '../lib/rom-assessment';
 import { errorMessage } from '../lib/api';
 import { theme } from '../theme';
 import { CompletionNotificationSettings } from '../lib/notifications';
 
 const titles = {
   menu: '설정',
+  profile: '기본 정보',
   nickname: '닉네임 수정',
   password: '비밀번호 변경',
   logout: '로그아웃',
   withdraw: '회원탈퇴',
 } as const;
 type AccountPage = keyof typeof titles;
-const menuPages: Exclude<AccountPage, 'menu'>[] = ['nickname', 'password', 'logout', 'withdraw'];
+const menuPages: Exclude<AccountPage, 'menu'>[] = ['profile', 'nickname', 'password', 'logout', 'withdraw'];
 type FormProps = {
   busy: boolean;
   run: (action: () => Promise<void>, success?: string) => Promise<void>;
@@ -26,8 +30,8 @@ type FormProps = {
 
 // Keep the existing account modal entry; mount only the selected page so form
 // values (especially passwords) are discarded when returning to the menu.
-export function AccountScreen({ onBack }: { onBack: () => void }) {
-  const [page, setPage] = useState<AccountPage>('menu');
+export function AccountScreen({ onBack, initialPage = 'menu' }: { onBack: () => void; initialPage?: 'menu' | 'profile' }) {
+  const [page, setPage] = useState<AccountPage>(initialPage);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -41,7 +45,7 @@ export function AccountScreen({ onBack }: { onBack: () => void }) {
   };
   const goBack = () => {
     if (lock.current) return;
-    if (page === 'menu') onBack();
+    if (page === 'menu' || (initialPage === 'profile' && page === 'profile')) onBack();
     else navigate('menu');
   };
   const run: FormProps['run'] = async (action, success = '') => {
@@ -59,7 +63,7 @@ export function AccountScreen({ onBack }: { onBack: () => void }) {
     <SafeAreaView style={s.screen}>
       <KeyboardAvoidingView style={s.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={s.header}>
-          <Pressable accessibilityRole="button" accessibilityLabel={page === 'menu' ? '설정 닫기' : '설정으로 돌아가기'}
+          <Pressable accessibilityRole="button" accessibilityLabel={page === 'menu' || initialPage === 'profile' ? '설정 닫기' : '설정으로 돌아가기'}
             disabled={busy} onPress={goBack} style={[s.back, busy && s.disabled]}>
             <ArrowLeft size={22} color={theme.text.primary} />
           </Pressable>
@@ -70,15 +74,10 @@ export function AccountScreen({ onBack }: { onBack: () => void }) {
           <ErrorText message={error} />
           {!!message && <Text accessibilityLiveRegion="polite" style={styles.text}>{message}</Text>}
           {page === 'menu' && <View style={s.menu}>
-            {menuPages.map((target, index) => <Pressable key={target} accessibilityRole="button"
-              accessibilityLabel={titles[target]} accessibilityHint="상세 화면으로 이동합니다"
-              onPress={() => navigate(target)}
-              style={({ pressed }) => [s.menuRow, index > 0 && s.divider, pressed && s.pressed]}>
-              <Text style={[styles.text, s.fill]}>{titles[target]}</Text>
-              <ChevronRight size={20} color={theme.text.secondary} />
-            </Pressable>)}
+            {menuPages.map(target => <ListRow key={target} title={titles[target]} onPress={() => navigate(target)} />)}
           </View>}
           {page === 'menu' && <CompletionNotificationSettings />}
+          {page === 'profile' && <BasicProfilePage {...formProps} />}
           {page === 'nickname' && <NicknamePage {...formProps} />}
           {page === 'password' && <PasswordPage {...formProps} />}
           {page === 'logout' && <LogoutPage {...formProps} />}
@@ -88,6 +87,29 @@ export function AccountScreen({ onBack }: { onBack: () => void }) {
     </SafeAreaView>
     </SafeAreaProvider>
   </Modal>;
+}
+
+function BasicProfilePage({ busy, run, clearFeedback }: FormProps) {
+  const { profile, loaded, error, save, reload } = useRomProfile();
+  const [year, setYear] = useState('');
+  const [sex, setSex] = useState<RomSex | null>(null);
+  const [edited, setEdited] = useState(false);
+  useEffect(() => {
+    if (!edited && loaded) { setYear(profile ? String(profile.birthYear) : ''); setSex(profile?.sex ?? null); }
+  }, [profile, loaded, edited]);
+  const candidate = profileFromFields(year, sex);
+  const unchanged = !!candidate && candidate.birthYear === profile?.birthYear && candidate.sex === profile?.sex;
+  if (!loaded) return <Card><ActivityIndicator color={theme.action.primary} /><Text style={styles.muted}>기본 정보 불러오는 중</Text></Card>;
+  return <>
+    <Card>
+      {!!error && <><ErrorText message="기본 정보를 불러오지 못했어요." /><Button secondary title="다시 불러오기" disabled={busy} onPress={() => void reload()} /></>}
+      <PeerProfileFields year={year} sex={sex} disabled={busy}
+        onYearChange={value => { setYear(value); setEdited(true); clearFeedback(); }}
+        onSexChange={value => { setSex(value); setEdited(true); clearFeedback(); }} />
+    </Card>
+    <Button title="저장" busy={busy} disabled={!candidate || unchanged}
+      onPress={() => { if (candidate) void run(() => save(candidate), '기본 정보를 저장했어요.'); }} />
+  </>;
 }
 
 function NicknamePage({ busy, run, clearFeedback }: FormProps) {
@@ -185,12 +207,9 @@ const s = StyleSheet.create({
     paddingVertical: theme.space[8], backgroundColor: theme.surface.card, borderBottomWidth: 1, borderBottomColor: theme.border.divider },
   back: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   headerSpacer: { width: 44 },
-  title: { flex: 1, textAlign: 'center', fontSize: theme.fontSize[20], fontWeight: theme.fontWeight[700], color: theme.text.primary },
-  content: { flexGrow: 1, padding: theme.space[20], gap: theme.space[18], paddingBottom: theme.space[28] },
-  menu: { backgroundColor: theme.surface.card, borderRadius: theme.radius[20], borderWidth: 1, borderColor: theme.border.divider, overflow: 'hidden' },
-  menuRow: { minHeight: 56, padding: theme.space[18], flexDirection: 'row', alignItems: 'center', gap: theme.space[12] },
-  divider: { borderTopWidth: 1, borderTopColor: theme.border.divider },
-  pressed: { backgroundColor: theme.action.soft },
+  title: { flex: 1, textAlign: 'center', fontSize: theme.fontSize[24], fontWeight: theme.fontWeight[700], color: theme.text.primary },
+  content: { flexGrow: 1, padding: theme.space[20], gap: theme.space[24], paddingBottom: theme.space[28] },
+  menu: { backgroundColor: theme.surface.card, borderRadius: theme.radius[16], paddingHorizontal: theme.space[16], borderWidth: 1, borderColor: theme.border.divider, overflow: 'hidden' },
   disabled: { opacity: 0.45 },
   withdrawal: { flexGrow: 1, gap: theme.space[18] },
   checkRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.space[10] },

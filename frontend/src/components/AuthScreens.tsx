@@ -1,21 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, BackHandler, Pressable, Text, View } from 'react-native';
+import { Eye, EyeOff } from 'lucide-react-native';
 import { Button, Card, ErrorText, Field, Page, styles } from './ui';
+import { PeerProfileFields, profileFromFields } from './PeerProfileFields';
 import { useAuth } from '../lib/auth';
 import { errorMessage } from '../lib/api';
+import type { RomSex } from '../lib/rom-assessment';
 import { theme } from '../theme';
 
 export function PasswordField({ label, value, onChange, disabled, fresh = false }: {
   label: string; value: string; onChange: (value: string) => void; disabled: boolean; fresh?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
-  return <View style={{ gap: theme.space[4] }}>
+  const VisibilityIcon = visible ? EyeOff : Eye;
+  return <View>
     <Field label={label} value={value} onChangeText={onChange} editable={!disabled}
       secureTextEntry={!visible} autoCapitalize="none" autoCorrect={false}
-      autoComplete={fresh ? 'new-password' : 'current-password'} />
+      autoComplete={fresh ? 'new-password' : 'current-password'} style={{ paddingRight: theme.ui.controlHeight + theme.space[4] }} />
     <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${visible ? '숨기기' : '표시'}`}
-      onPress={() => setVisible(v => !v)} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-end' }}>
-      <Text style={{ color: theme.action.primary }}>{visible ? '비밀번호 숨기기' : '비밀번호 표시'}</Text>
+      disabled={disabled} onPress={() => setVisible(v => !v)}
+      style={{ position: 'absolute', right: 0, bottom: 0, width: theme.ui.controlHeight, height: theme.ui.controlHeight, justifyContent: 'center', alignItems: 'center' }}>
+      <VisibilityIcon size={20} color={theme.text.secondary} />
     </Pressable>
   </View>;
 }
@@ -28,17 +33,22 @@ export function validateNewPassword(password: string, confirmation: string) {
 
 export function LoginScreen() {
   const auth = useAuth();
-  const [signUp, setSignUp] = useState(false);
+  const [screen, setScreen] = useState<'login' | 'account' | 'profile'>('login');
+  const signUp = screen !== 'login';
   const [email, setEmail] = useState('');
   const [nickname, setNickname] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [year, setYear] = useState('');
+  const [sex, setSex] = useState<RomSex | null>(null);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const emailError = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? '' : '올바른 이메일 주소를 입력해 주세요.';
   const nicknameError = Array.from(nickname.trim()).length >= 1 && Array.from(nickname.trim()).length <= 30 ? '' : '닉네임은 1–30자로 입력해 주세요.';
   const passwordError = Array.from(password).length >= 4 && Array.from(password).length <= 128 ? '' : '비밀번호는 4–128자로 입력해 주세요.';
   const confirmationError = confirmation && password === confirmation ? '' : '비밀번호 확인이 일치하지 않아요.';
-  const invalidSignup = !!(emailError || nicknameError || passwordError || confirmationError);
+  const invalidAccount = !!(emailError || passwordError || confirmationError);
+  const profile = profileFromFields(year, sex);
+  const invalidSignup = invalidAccount || !!nicknameError || !profile;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
@@ -49,6 +59,24 @@ export function LoginScreen() {
     setTouched(previous => ({ ...previous, [field]: true }));
     setError('');
   };
+  const showLogin = useCallback(() => {
+    if (lock.current) return;
+    setScreen('login'); setPassword(''); setConfirmation(''); setError(''); setTouched({});
+  }, []);
+  const goBack = useCallback(() => {
+    if (lock.current) return;
+    if (screen === 'profile') { setScreen('account'); setError(''); }
+    else showLogin();
+  }, [screen, showLogin]);
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (lock.current) return true;
+      if (screen === 'login') return false;
+      goBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [screen, goBack]);
   const submit = async () => {
     if (lock.current || (signUp && invalidSignup)) return;
     lock.current = true; setBusy(true); setError('');
@@ -57,33 +85,43 @@ export function LoginScreen() {
       if (signUp) {
         if (!nickname.trim() || Array.from(nickname.trim()).length > 30) throw new Error('닉네임은 1–30자로 입력해 주세요.');
         validateNewPassword(password, confirmation);
-        await auth.register(email.trim().toLowerCase(), password, nickname.trim());
+        if (!profile) throw new Error('출생연도와 성별을 확인해 주세요.');
+        await auth.register(email.trim().toLowerCase(), password, nickname.trim(), profile);
       } else {
         await auth.login(email.trim().toLowerCase(), password);
       }
     } catch (e) { if (mounted.current) setError(errorMessage(e)); }
     finally { lock.current = false; if (mounted.current) setBusy(false); }
   };
-  return <Page title={signUp ? '회원가입' : '로그인'} subtitle="나의 영상과 몸 상태를 한 계정에 기록해요.">
+  return <Page title={screen === 'profile' ? '기본 정보' : signUp ? '계정 만들기' : '로그인'}
+    subtitle={signUp ? screen === 'account' ? '1 / 2' : '2 / 2' : undefined} onBack={signUp && !busy ? goBack : undefined}>
     <Card>
-      <Field label="이메일" value={email} onChangeText={edit('email', setEmail)} editable={!busy} autoCapitalize="none"
-        keyboardType="email-address" autoCorrect={false} autoComplete="email" maxLength={254} />
-      {signUp && touched.email && <ErrorText message={emailError} />}
-      {signUp && <>
+      {screen === 'profile' ? <>
         <Field label="닉네임" value={nickname} onChangeText={edit('nickname', setNickname)} editable={!busy} autoComplete="nickname" autoCapitalize="none" autoCorrect={false} />
         {touched.nickname && <ErrorText message={nicknameError} />}
-      </>}
-      <PasswordField label="비밀번호" value={password} onChange={edit('password', setPassword)} disabled={busy} fresh={signUp} />
-      {signUp && touched.password && <ErrorText message={passwordError} />}
-      {signUp && <>
-        <PasswordField label="비밀번호 확인" value={confirmation} onChange={edit('confirmation', setConfirmation)} disabled={busy} fresh />
-        {touched.confirmation && <ErrorText message={confirmationError} />}
+        <PeerProfileFields year={year} sex={sex} disabled={busy}
+          onYearChange={edit('year', setYear)} onSexChange={value => { setSex(value); setError(''); }} />
+      </> : <>
+        <Field label="이메일" value={email} onChangeText={edit('email', setEmail)} editable={!busy} autoCapitalize="none"
+          keyboardType="email-address" autoCorrect={false} autoComplete="email" maxLength={254} />
+        {signUp && touched.email && <ErrorText message={emailError} />}
+        <PasswordField label="비밀번호" value={password} onChange={edit('password', setPassword)} disabled={busy} fresh={signUp} />
+        {signUp && touched.password && <ErrorText message={passwordError} />}
+        {signUp && <>
+          <PasswordField label="비밀번호 확인" value={confirmation} onChange={edit('confirmation', setConfirmation)} disabled={busy} fresh />
+          {touched.confirmation && <ErrorText message={confirmationError} />}
+        </>}
       </>}
       <ErrorText message={error || (Object.keys(touched).length ? '' : auth.error)} />
-      <Button title={signUp ? '회원가입' : '로그인'} onPress={() => void submit()} busy={busy} disabled={signUp && invalidSignup} />
-      <Button secondary title={signUp ? '로그인' : '회원가입'} disabled={busy}
-        onPress={() => { setSignUp(v => !v); setPassword(''); setConfirmation(''); setError(''); setTouched({}); }} />
     </Card>
+    {screen === 'account'
+      ? <Button title="다음" disabled={invalidAccount} onPress={() => { setError(''); setScreen('profile'); }} />
+      : <Button title={signUp ? '가입 완료' : '로그인'} onPress={() => void submit()} busy={busy} disabled={signUp && invalidSignup} />}
+    {screen === 'login' && <Pressable accessibilityRole="button" disabled={busy}
+      onPress={() => { setScreen('account'); setPassword(''); setConfirmation(''); setError(''); setTouched({}); }}
+      style={{ minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+      <Text style={[styles.text, { color: theme.action.primary }]}>회원가입</Text>
+    </Pressable>}
   </Page>;
 }
 
