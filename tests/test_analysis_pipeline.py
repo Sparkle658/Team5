@@ -1,10 +1,10 @@
-"""Synthetic geometry/quality regression cases. Execution is left to the user."""
+"""Synthetic camera-vertical geometry and motion-quality regression cases."""
 import numpy as np
 import pytest
 
 from analysis.common import KEYPOINT_NAMES
-from analysis.metrics import (METRICS, REPETITION_REFERENCE, THORAX_METRICS, add_time_series,
-                              apply_marker_baseline, calculate_metrics, detect_repetitions, summarize)
+from analysis.metrics import (METRICS, REPETITION_REFERENCE, add_time_series,
+                              calculate_metrics, detect_repetitions, summarize)
 
 
 def points(side="right", mirror=False, ear_score=1):
@@ -17,58 +17,52 @@ def points(side="right", mirror=False, ear_score=1):
     return kp
 
 
-def reference(mirror=False):
-    x = 200 if mirror else 100
-    return {"status": "available", "upper": [x, 130], "lower": [x, 190], "separation_px": 60.0}
-
-
-def recording(head_missing=False, marker_free=False):
+def recording():
     angles = [0] * 30 + ([0, 15, 30, 60, 90, 120, 90, 60, 30, 20, 0, 0] * 3)
     rows = []
     for i, angle in enumerate(angles):
-        values = {"arm_trunk_angle_deg": float(angle), "trunk_tilt_deg": 0.0,
-                  "head_trunk_angle_deg": None if head_missing else 10.0,
-                  "arm_elevation_deg": float(angle), "elbow_angle_deg": 180.0,
-                  "shoulder_rise_ratio": 0.0}
-        if marker_free:
-            values.update(dict.fromkeys(THORAX_METRICS))
+        values = {"arm_elevation_deg": float(angle), "elbow_angle_deg": 180.0}
         rows.append({"frame": i, "time_s": i / 10, "duration_s": 0.1, "raw": dict(values), "smooth": dict(values), "reasons": {m: [] for m in METRICS}})
     return rows
 
 
-def test_signed_angles_preserved_when_side_and_view_mirror():
-    right, _ = calculate_metrics(points(), "right", "right", 300, 300, reference())
-    left, _ = calculate_metrics(points("left", mirror=True), "left", "left", 300, 300, reference(mirror=True))
-    assert right[METRICS[0]] == pytest.approx(90)
-    assert right[METRICS[1]] == pytest.approx(0)
-    assert right[METRICS[2]] == pytest.approx(26.565051)
-    for metric in METRICS:
-        assert left[metric] == (pytest.approx(right[metric]) if right[metric] is not None else None)
+def test_arm_angles_preserved_when_side_and_view_mirror():
+    right, _ = calculate_metrics(points(), "right", "right", 300, 300)
+    left, _ = calculate_metrics(points("left", mirror=True), "left", "left", 300, 300)
+    assert right == pytest.approx({"arm_elevation_deg": 90, "elbow_angle_deg": 180})
+    assert left == pytest.approx(right)
 
 
-def test_ear_occlusion_only_removes_head_metric():
-    values, reasons = calculate_metrics(points(ear_score=0.2), "right", "right", 300, 300, reference())
-    assert values[METRICS[0]] is not None
-    assert values[METRICS[1]] is not None
-    assert values[METRICS[2]] is None
-    assert "ear_missing_or_occluded" in reasons[METRICS[2]]
-    rows = recording(head_missing=True)
-    result = summarize(rows, len(rows) / 10)
-    assert result["metrics"][METRICS[0]]["quality"]["status"] == "available"
-    assert result["metrics"][METRICS[2]]["value"] is None
+def test_ear_and_lower_body_are_not_required_for_arm_angles():
+    values, reasons = calculate_metrics(points(ear_score=0.2), "right", "right", 300, 300)
+    assert values == pytest.approx({"arm_elevation_deg": 90, "elbow_angle_deg": 180})
+    assert all(not failures for failures in reasons.values())
 
 
-def test_three_repetitions_use_trunk_and_head_at_arm_peak():
+def test_wrist_occlusion_only_removes_elbow_angle():
+    kp = points()
+    kp[KEYPOINT_NAMES.index("right_wrist"), 2] = 0.2
+    values, reasons = calculate_metrics(kp, "right", "right", 300, 300)
+    assert values["arm_elevation_deg"] == pytest.approx(90)
+    assert values["elbow_angle_deg"] is None
+    assert reasons["arm_elevation_deg"] == []
+    assert "wrist_missing_or_occluded" in reasons["elbow_angle_deg"]
+
+
+def test_three_repetitions_sample_elbow_at_camera_arm_peak():
     rows = recording()
     for row in rows:
-        if row["smooth"][METRICS[0]] == 120:
-            row["smooth"][METRICS[1]] = -8.0
-            row["smooth"][METRICS[2]] = 15.0
+        if row["smooth"]["arm_elevation_deg"] == 120:
+            row["smooth"]["elbow_angle_deg"] = 165.0
     result = summarize(rows, len(rows) / 10)
     assert len(result["repetitions"]) == 3
-    assert result["metrics"][METRICS[0]]["value"] == pytest.approx(120)
-    assert result["metrics"][METRICS[1]]["value"] == pytest.approx(-8)
-    assert result["metrics"][METRICS[2]]["change"] == pytest.approx(5)
+    assert result["metrics"]["arm_elevation_deg"]["value"] == pytest.approx(120)
+    assert result["metrics"]["elbow_angle_deg"]["value"] == pytest.approx(165)
+    assert result["metrics"]["elbow_angle_deg"]["change"] == pytest.approx(-15)
+    for rep in result["repetitions"]:
+        for metric in rep["metrics"].values():
+            assert metric["sample_frame"] == rep["global_peak_frame"]
+            assert metric["sample_reference"] == REPETITION_REFERENCE
 
 
 def test_missing_initial_baseline_suppresses_changes():
@@ -90,9 +84,9 @@ def test_incomplete_repetition_is_explicitly_excluded():
 def test_outside_frame_coordinate_is_missing_not_zero_angle():
     kp = points()
     kp[KEYPOINT_NAMES.index("right_elbow"), 0] = 350
-    values, reasons = calculate_metrics(kp, "right", "right", 300, 300, reference())
+    values, reasons = calculate_metrics(kp, "right", "right", 300, 300)
     assert values[METRICS[0]] is None
-    assert values[METRICS[1]] == 0
+    assert values[METRICS[1]] is None
     assert "elbow_outside_frame" in reasons[METRICS[0]]
 
 
@@ -115,75 +109,15 @@ def test_incomplete_repetition_reason_reaches_metric_quality():
     assert "incomplete_repetition" in result["metrics"][METRICS[0]]["quality"]["reasons"]
 
 
-def test_no_markers_never_substitutes_camera_vertical_for_thorax():
-    values, reasons = calculate_metrics(points(), "right", "right", 300, 300)
-    assert values["arm_elevation_deg"] == pytest.approx(90)
-    assert values["elbow_angle_deg"] == pytest.approx(180)
-    for name in THORAX_METRICS:
-        assert values[name] is None
-        assert "thorax_reference_missing" in reasons[name]
-    rows = recording(marker_free=True)
+def test_analysis_emits_only_camera_arm_and_elbow_measurements():
+    rows = recording()
     result = summarize(rows, len(rows) / 10)
+    assert set(result["metrics"]) == {"arm_elevation_deg", "elbow_angle_deg"}
     assert len(result["repetitions"]) == 3
     assert result["metrics"]["arm_elevation_deg"]["value"] == 120
-    assert result["metrics"]["arm_trunk_angle_deg"]["value"] is None
     assert result["repetition_reference"] == "arm_elevation_deg"
-
-
-def test_relative_peak_and_camera_peak_are_distinct_and_values_synchronous():
-    rows = recording()
-    for row in rows:
-        if row["raw"]["arm_elevation_deg"] == 90:
-            for kind in ("raw", "smooth"):
-                row[kind].update(arm_trunk_angle_deg=150, trunk_tilt_deg=-12,
-                                 head_trunk_angle_deg=20, shoulder_rise_ratio=0.1)
-    result = summarize(rows, len(rows) / 10)
-    for rep in result["repetitions"]:
-        assert rep["relative_peak_frame"] != rep["global_peak_frame"]
-        for name, expected in (("arm_trunk_angle_deg", 150), ("trunk_tilt_deg", -12),
-                               ("head_trunk_angle_deg", 20), ("shoulder_rise_ratio", 0.1)):
-            assert rep["metrics"][name]["value"] == pytest.approx(expected)
-            assert rep["metrics"][name]["sample_frame"] == rep["relative_peak_frame"]
-        assert rep["metrics"]["arm_elevation_deg"]["sample_frame"] == rep["global_peak_frame"]
-
-
-def test_long_marker_loss_invalidates_relative_maximum_without_losing_camera_reps():
-    rows = recording()
-    for row in rows[32:38]:
-        for kind in ("raw", "smooth"):
-            for name in THORAX_METRICS:
-                row[kind][name] = None
-    result = summarize(rows, len(rows) / 10)
-    assert len(result["repetitions"]) == 3
-    rep = result["repetitions"][0]
-    assert rep["relative_peak_frame"] is None
-    assert rep["metrics"]["arm_trunk_angle_deg"]["value"] is None
-    assert rep["metrics"]["arm_elevation_deg"]["valid"]
-
-
-def test_marker_normalization_uses_initial_separation_even_if_current_scale_changes():
-    rows = recording()
-    for row in rows:
-        before = row["time_s"] < 3
-        row["marker"] = {"status": "available", "separation_px": 60.0 if before else 120.0}
-        row["shoulder_projection_px"] = 30.0 if before else 42.0
-        row["raw"]["shoulder_rise_ratio"] = None
-        row["reasons"]["shoulder_rise_ratio"] = ["baseline_marker_reference_missing"]
-    baseline = apply_marker_baseline(rows, len(rows) / 10)
-    assert baseline["valid"]
-    assert baseline["separation_px"] == 60
-    assert rows[35]["raw"]["shoulder_rise_ratio"] == pytest.approx(0.2)
-    assert rows[0]["raw"]["shoulder_rise_ratio"] == 0
-
-
-def test_moving_marker_baseline_suppresses_shoulder_ratio():
-    rows = recording()
-    for row in rows:
-        row["marker"] = {"status": "available", "separation_px": 60.0}
-        row["shoulder_projection_px"] = float(row["frame"])
-        row["raw"]["shoulder_rise_ratio"] = None
-    assert not apply_marker_baseline(rows, len(rows) / 10)["valid"]
-    assert all(row["raw"]["shoulder_rise_ratio"] is None for row in rows)
+    assert result["metrics"]["arm_elevation_deg"]["reference"] == "camera_vertical"
+    assert result["metrics"]["elbow_angle_deg"]["reference"] == "upperarm_forearm"
 
 
 def test_velocity_uses_pts_and_does_not_bridge_long_or_missing_samples():
@@ -230,15 +164,3 @@ def test_timestamp_gap_excludes_the_interrupted_repetition():
     result = summarize(rows, len(rows) / 10 + 1)
     assert len(result["repetitions"]) == 2
     assert "timestamp_gap_at_least_0.5_seconds" in [item["reason"] for item in result["repetition_exclusions"]]
-
-
-def test_signed_head_wrap_uses_circular_mean_velocity_and_baseline():
-    rows = recording()
-    for row in rows:
-        row["raw"]["head_trunk_angle_deg"] = 179.0 if row["frame"] % 2 == 0 else -179.0
-    add_time_series(rows)
-    assert abs(rows[1]["smooth"]["head_trunk_angle_deg"]) == pytest.approx(180)
-    assert rows[1]["velocity"]["raw"]["head_trunk_angle_deg"] == pytest.approx(20)
-    result = summarize(rows, len(rows) / 10)
-    assert result["metrics"]["head_trunk_angle_deg"]["quality"]["baseline_valid"]
-    assert abs(result["metrics"]["head_trunk_angle_deg"]["baseline"]) == pytest.approx(180)

@@ -50,7 +50,7 @@ def _angle_reference(analysis: dict | None) -> str:
         if isinstance(value, dict):
             versions = value.get("versions")
             if (value.get("movement_id") == "shoulder_external_rotation"
-                    or isinstance(versions, dict) and versions.get("metric") == "external-rotation-2d-v1"):
+                    or isinstance(versions, dict) and versions.get("metric") in {"external-rotation-2d-v1", "external-rotation-2d-v2", "external-rotation-2d-v3", "external-rotation-2d-v4"}):
                 return "external_rotation_2d"
     return "camera_vertical"
 
