@@ -278,7 +278,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
         "session_id", "participant_id", "captured_at", "movement_id",
         "video_id", "original_filename", "analysis_id", "analysis_status", "analysis_error",
         "comparison_key", *SETUP_LABELS, *DEVICE_LABELS, *EXTERNAL_ROTATION_SETUP_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
-        "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain", "arm_tingling", "situations",
+        "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain", "arm_tingling", "arm_tingling_score", "situations",
         "treatments", "exercise", "notes", "versions", "processing_seconds",
         "repetition_reference", "dynamics", "capture_protocol", "protocol_version", "baseline_reference",
         "pain_onset_observation", "pain_onset_time_s", "pain_onset_angle_deg", "pain_onset_frame_time_s", "pain_onset_angle_status", "pain_onset_angle_reference",
@@ -317,7 +317,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "capture_notes": setup.get("notes"),
             **{name: symptoms.get(name) for name in (
                 "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS, "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain",
-                "arm_tingling", "situations", "treatments", "exercise", "notes",
+                "arm_tingling", "arm_tingling_score", "situations", "treatments", "exercise", "notes",
             )},
             "versions": result.get("versions"),
             "processing_seconds": result.get("processing_seconds"),
@@ -782,9 +782,13 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
                 f"중단 이유: {STOP_REASON_LABELS.get(symptoms.get('stop_reason'), '미입력')}", base,
             ),
             _paragraph(f"통증 부위: {_text(symptoms.get('pain_regions', []))} · 부위별 점수: {_text(symptoms.get('group_pain'))}", base),
-            *([_paragraph(f"기타 통증 부위: {_text(symptoms['other_pain_location'])} · 통증 {_decimal(symptoms.get('other_pain_score'), '점')}", base)]
+            *([_paragraph(f"기타 통증 부위: {_text(symptoms['other_pain_location'])}"
+                          + (f" · 통증 {_decimal(symptoms['other_pain_score'], '점')}"
+                             if symptoms.get("other_pain_score") is not None else ""), base)]
               if symptoms.get("other_pain_location") else []),
-            _paragraph(f"목 통증 동반: {_text(symptoms.get('neck_pain'))} · 팔 저림: {_text(symptoms.get('arm_tingling'))}", base),
+            _paragraph(f"목 통증 동반: {_text(symptoms.get('neck_pain'))} · 팔 저림: {_text(symptoms.get('arm_tingling'))}"
+                       + (f" · 저림 강도 {_decimal(symptoms.get('arm_tingling_score'), '점')} (0–10점)"
+                          if "arm_tingling_score" in symptoms else ""), base),
             _paragraph(f"상황: {_text(symptoms.get('situations', []))}", base),
             _paragraph(f"운동·치료: {_text(symptoms.get('treatments', []))} · 운동 기록: {_text(symptoms.get('exercise'))}", base),
             _paragraph(f"메모: {_text(symptoms.get('notes'))}", base),

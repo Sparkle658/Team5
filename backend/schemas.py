@@ -15,7 +15,7 @@ SYMPTOM_TIMING_FIELDS = (
     "pain_before_recorded_at", "pain_before_source", "pain_after", "pain_after_recorded_at",
     "pain_after_source", "pain_phases", "pain_after_duration", "completion_status", "stop_reason", "pain_onset",
 )
-SYMPTOM_ADDITIVE_FIELDS = (*SYMPTOM_TIMING_FIELDS, "other_pain_location", "other_pain_score", "shoulder_pain", "shoulder_pain_before")
+SYMPTOM_ADDITIVE_FIELDS = (*SYMPTOM_TIMING_FIELDS, "other_pain_location", "other_pain_score", "shoulder_pain", "shoulder_pain_before", "arm_tingling_score")
 
 
 class Contract(BaseModel):
@@ -35,14 +35,34 @@ class LoginRequest(EmailCredentials):
     password: SecretStr = Field(min_length=1, max_length=128)
 
 
+MIN_BIRTH_YEAR = 1900
+
+
 class RegisterRequest(EmailCredentials):
     password: SecretStr = Field(min_length=4, max_length=128)
     nickname: str = Field(min_length=1, max_length=30)
+    # Older clients omit both fields; a new registration supplies the complete pair.
+    birth_year: int | None = Field(default=None, strict=True, ge=MIN_BIRTH_YEAR)
+    sex: Literal["male", "female"] | None = None
 
     @field_validator("nickname", mode="before")
     @classmethod
     def trim_nickname(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("birth_year")
+    @classmethod
+    def not_in_future(cls, value):
+        if value is not None and value > date.today().year:
+            raise ValueError("출생연도는 올해보다 늦을 수 없어요.")
+        return value
+
+    @model_validator(mode="after")
+    def complete_profile(self):
+        if {"birth_year", "sex"} & self.model_fields_set:
+            if self.birth_year is None or self.sex is None:
+                raise ValueError("출생연도와 성별을 함께 입력해 주세요.")
+        return self
 
 
 class ProfilePatch(Contract):
@@ -52,9 +72,6 @@ class ProfilePatch(Contract):
     @classmethod
     def trim_nickname(cls, value):
         return value.strip() if isinstance(value, str) else value
-
-
-MIN_BIRTH_YEAR = 1900
 
 
 class PeerProfile(Contract):
@@ -179,6 +196,7 @@ class Symptoms(Contract):
     group_pain: dict[Literal["neck", "shoulder", "back"], Pain | None] = Field(default_factory=dict)
     neck_pain: bool | None = None
     arm_tingling: bool | None = None
+    arm_tingling_score: Pain | None = None
     situations: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
     treatments: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=30)
     exercise: str = Field(default="", max_length=2000)

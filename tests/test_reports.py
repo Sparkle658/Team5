@@ -128,12 +128,60 @@ def test_other_pain_location_csv_and_pdf_preserve_free_text(tmp_path, monkeypatc
     monkeypatch.setattr(reports, "_paragraph", capture)
     assert reports.export_pdf([session], tmp_path).startswith(b"%PDF-")
     assert f"기타 통증 부위: {text} · 통증 2.0점" in paragraphs
+    for score_fields, suffix in (({}, ""), ({"other_pain_score": None}, ""), ({"other_pain_score": 0}, " · 통증 0.0점")):
+        current = copy.deepcopy(session)
+        current["symptoms"].pop("other_pain_score")
+        current["symptoms"].update(score_fields)
+        paragraphs.clear()
+        assert reports.export_pdf([current], tmp_path).startswith(b"%PDF-")
+        other_pain = [value for value in paragraphs if value.startswith("기타 통증 부위:")]
+        assert other_pain == [f"기타 통증 부위: {text}{suffix}"]
     session["symptoms"]["other_pain_location"] = "=untrusted text"
     rows = list(csv.DictReader(io.StringIO(export_csv([session]).decode("utf-8-sig"))))
     assert rows[0]["other_pain_location"] == "'=untrusted text"
     legacy = list(csv.DictReader(io.StringIO(export_csv([sample_session()]).decode("utf-8-sig"))))
     assert legacy[0]["other_pain_location"] == ""
     assert legacy[0]["other_pain_score"] == ""
+
+
+def test_arm_tingling_csv_and_pdf_preserve_intensity_and_legacy_presence(tmp_path, monkeypatch):
+    import backend.reports as reports
+
+    paragraphs = []
+    original = reports._paragraph
+
+    def capture(value, style):
+        paragraphs.append(str(value))
+        return original(value, style)
+
+    monkeypatch.setattr(reports, "_paragraph", capture)
+    records = []
+    for index, score in enumerate((0, 6, None)):
+        session = sample_session()
+        session["id"] = f"tingling-{index}"
+        session["symptoms"].update(arm_tingling=True, arm_tingling_score=score)
+        records.append(session)
+    for presence in (True, False, None):
+        session = sample_session()
+        session["id"] = f"legacy-tingling-{presence}"
+        session["symptoms"]["arm_tingling"] = presence
+        records.append(session)
+    rows = {row["session_id"]: row for row in csv.DictReader(io.StringIO(export_csv(records).decode("utf-8-sig")))}
+    assert rows["tingling-0"]["arm_tingling_score"] == "0"
+    assert rows["tingling-1"]["arm_tingling_score"] == "6"
+    assert rows["tingling-2"]["arm_tingling_score"] == ""
+    for presence, expected in ((True, "true"), (False, "false"), (None, "")):
+        row = rows[f"legacy-tingling-{presence}"]
+        assert row["arm_tingling"] == expected
+        assert row["arm_tingling_score"] == ""
+    assert reports.export_pdf(records, tmp_path).startswith(b"%PDF-")
+    assert any("팔 저림: 예 · 저림 강도 0.0점 (0–10점)" in text for text in paragraphs)
+    assert any("팔 저림: 예 · 저림 강도 6.0점 (0–10점)" in text for text in paragraphs)
+    assert any("팔 저림: 예 · 저림 강도 — (0–10점)" in text for text in paragraphs)
+    assert sum("저림 강도" in text for text in paragraphs) == 3
+    assert "목 통증 동반: 미입력 · 팔 저림: 예" in paragraphs
+    assert "목 통증 동반: 미입력 · 팔 저림: 아니오" in paragraphs
+    assert "목 통증 동반: 미입력 · 팔 저림: 미입력" in paragraphs
 
 
 def test_shoulder_presence_report_distinguishes_yes_without_score_and_legacy(tmp_path, monkeypatch):
