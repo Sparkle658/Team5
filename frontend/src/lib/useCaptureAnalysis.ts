@@ -9,6 +9,7 @@ import { useAuth } from './auth';
 import { assertAuthLease, getAuthLease, isAuthLeaseCurrent, SessionChangedError } from './auth-session';
 import { memberWriteQueue } from './member-storage';
 import { setupForReanalysis, withoutCaptureProtocol } from './capture-source';
+import { newAnalysisSetup, preparePendingAnalysis } from './analysis-setup';
 import type { Analysis, Draft, LocalVideo, PreRecordingPain, Setup, Side, Video } from './types';
 
 type Asset = { uri: string; name: string; size?: number; mimeType?: string };
@@ -87,6 +88,7 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
     if (item.analysis?.status === 'failed') {
       item = { ...item, analysis: null, requestId: Crypto.randomUUID() };
     }
+    item = preparePendingAnalysis(item, () => Crypto.randomUUID());
     await persist(item);
     const requestId = item.requestId;
     await transferCapture(item, {
@@ -132,6 +134,7 @@ export function useCaptureAnalysis(paused = false, restoredDraft?: Draft | null)
       tripod_used: false, side_view_confirmed: false, level_confirmed: false,
       lighting: '', clothing: '', notes: '',
     }, ...(observation ? { observation } : {}) };
+    prepared.setup = newAnalysisSetup(prepared.setup);
     if (observation?.source === 'library') prepared.setup = withoutCaptureProtocol(prepared.setup);
     // Keep the pre-recording observation with its file before recording symptoms
     // or starting network work. A failed callback leaves this capture retryable.

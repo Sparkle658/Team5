@@ -3,7 +3,7 @@ import test from 'node:test';
 import { COMFORT_CAPTURE_PROTOCOL, RAISED_CAPTURE_PROTOCOL, baselineLabel, setupForCamera, setupForLibrary, setupForReanalysis, withoutCaptureProtocol } from '../src/lib/capture-source.ts';
 import type { Setup } from '../src/lib/types.ts';
 
-const original: Setup = { movement_id: 'shoulder_flexion', side: 'left', facing_direction: 'right', lens_height_cm: null, distance_cm: null, tripod_used: false, side_view_confirmed: false, level_confirmed: false, lighting: '', clothing: '', notes: '' };
+const original: Setup = { movement_id: 'shoulder_flexion', side: 'left', facing_direction: 'right', lens_height_cm: null, distance_cm: null, tripod_used: false, side_view_confirmed: false, level_confirmed: false, lighting: '', clothing: '', notes: '', reference_mode: 'none' };
 
 test('only new flexion camera files receive comfort protocol; gallery and abduction remain legacy', () => {
   const newFile = setupForCamera(original);
@@ -49,7 +49,7 @@ test('external rotation camera provenance cannot be inherited by a library file 
   const prepared = setupForCamera({ ...original, movement_id: 'shoulder_external_rotation', reference_mode: 'aruco_pair' });
   assert.equal(prepared.capture_protocol, undefined);
   assert.equal(prepared.reference_mode, 'none');
-  assert.equal(prepared.camera_facing, 'front');
+  assert.equal(prepared.camera_facing, 'back');
   assert.equal(prepared.video_mirrored, false);
   assert.equal(prepared.external_rotation_setup_confirmed, false);
   const recorded = { ...prepared, external_rotation_setup_confirmed: true };
@@ -63,4 +63,24 @@ test('external rotation camera provenance cannot be inherited by a library file 
   assert.equal(flexion.camera_facing, undefined);
   assert.equal(flexion.external_rotation_setup_confirmed, undefined);
   assert.equal(baselineLabel('upper-body-front-external-rotation-v1'), '외회전 시작 자세');
+});
+
+test('rear-camera defaults preserve older front-camera recordings and unknown library provenance', () => {
+  const recorded: Setup = { ...original, movement_id: 'shoulder_external_rotation', capture_protocol: 'upper-body-front-external-rotation-v1', camera_facing: 'front', video_mirrored: true, external_rotation_setup_confirmed: true };
+  const saved = JSON.stringify(recorded);
+  const prepared = setupForCamera(recorded);
+  assert.equal(prepared.camera_facing, 'back');
+  assert.equal(prepared.video_mirrored, false);
+  assert.equal(prepared.external_rotation_setup_confirmed, false);
+  assert.equal(prepared.capture_protocol, undefined);
+
+  const again = setupForReanalysis(prepared, recorded);
+  const picked = setupForLibrary(recorded);
+  const pickedAgain = setupForReanalysis(prepared, picked);
+  for (const key of ['camera_facing', 'video_mirrored', 'external_rotation_setup_confirmed', 'capture_protocol'] as const) {
+    assert.equal(again[key], recorded[key]);
+    assert.equal(picked[key], undefined);
+    assert.equal(pickedAgain[key], undefined);
+  }
+  assert.equal(JSON.stringify(recorded), saved);
 });

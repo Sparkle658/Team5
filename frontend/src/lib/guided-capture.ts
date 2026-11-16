@@ -89,6 +89,7 @@ export async function confirmFraming(options: {
   signal: AbortSignal;
   side: 'left' | 'right';
   stage?: FramingStage;
+  onInspectionStart?: () => void;
   inspect: (stage: FramingStage) => Promise<FramingAnswer | null>;
   speak: (text: string) => Promise<void>;
   now?: () => number;
@@ -97,19 +98,23 @@ export async function confirmFraming(options: {
   const { signal, inspect, speak } = options;
   const now = options.now ?? Date.now;
   const wait = options.wait ?? waitFor;
-  const deadline = now() + FRAMING_POLICY.timeoutMs;
   const lastCue = new Map<string, number>();
   let lastFeedback = -Infinity;
   let correction = '';
   let correctionStreak = 0;
   let nextInspection = 0;
+  assertLive(signal);
+  const stage = options.stage ?? 'comfortable';
+  await speak(stage !== 'comfortable' ? '카메라를 정면으로 마주 보고 서 주세요. 양쪽 어깨와 팔꿈치, 손목이 보이게 해 주세요. 구도를 먼저 확인합니다.' : `화면 안에 옆으로 서서 ${options.side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽을 향하게 해 주세요. 팔은 편안하게 두세요. 구도를 먼저 확인합니다.`);
+  assertLive(signal);
+  // Initial positioning speech has its own bounded timeout. Give the image
+  // checks a full window after that speech actually finishes.
+  const deadline = now() + FRAMING_POLICY.timeoutMs;
+  options.onInspectionStart?.();
   const live = () => {
     assertLive(signal);
     if (now() >= deadline) throw new Error('30초 동안 구도를 확인하지 못했어요. 휴대폰 위치와 조명을 확인한 뒤 다시 시도해 주세요.');
   };
-  live();
-  const stage = options.stage ?? 'comfortable';
-  await speak(stage !== 'comfortable' ? '카메라를 정면으로 마주 보고 서 주세요. 양쪽 어깨와 팔꿈치, 손목이 보이게 해 주세요. 구도를 먼저 확인합니다.' : `화면 안에 옆으로 서서 ${options.side === 'left' ? '왼팔' : '오른팔'}이 카메라 쪽을 향하게 해 주세요. 팔은 편안하게 두세요. 구도를 먼저 확인합니다.`);
   live();
   let stable = 0;
   while (stable < FRAMING_POLICY.stableResults) {

@@ -1,6 +1,8 @@
 import { startAnalysis, uploadVideo } from './api';
 import { assertAuthLease, getAuthLease } from './auth-session';
 import type { Capture } from './useCaptureAnalysis';
+import * as Crypto from 'expo-crypto';
+import { preparePendingAnalysis } from './analysis-setup';
 
 type Observer = { checkpoint: (capture: Capture) => Promise<void>; progress?: (phase: string, percent: number) => void };
 type Transfer = { latest: Capture; observers: Set<Observer>; promise: Promise<Capture> };
@@ -25,7 +27,7 @@ export async function transferCapture(capture: Capture, observer: Observer): Pro
         assertAuthLease(lease);
         current.observers.forEach(listener => listener.progress?.(phase, percent));
       };
-      await publish(current.latest);
+      await publish(preparePendingAnalysis(current.latest, () => Crypto.randomUUID()));
       if (!current.latest.video) {
         progress('uploading');
         const video = await uploadVideo(current.latest.file, percent => progress(percent >= 100 ? 'validating' : 'uploading', percent));

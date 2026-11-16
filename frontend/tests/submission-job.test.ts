@@ -89,3 +89,15 @@ test('a legacy pending payload remains byte-for-byte unchanged', () => {
   const frozen = JSON.stringify(job.finalBody);
   assert.equal(JSON.stringify(linkedSubmission(job)), frozen);
 });
+
+test('an unfrozen outbox record adopts the migrated capture setup without changing symptoms', () => {
+  const job = fixture();
+  job.body.setup.reference_mode = 'aruco_pair';
+  job.capture = { ...job.capture!, setup: { ...job.body.setup, reference_mode: 'none' },
+    video: { id: 'uploaded' }, analysis: { id: 'new-camera-analysis', status: 'queued' } } as NonNullable<SubmissionJob['capture']>;
+  const body = linkedSubmission(job);
+  assert.equal(body.setup.reference_mode, 'none');
+  assert.equal(body.analysis_id, 'new-camera-analysis');
+  assert.deepEqual(body.symptoms, job.body.symptoms);
+  assert.equal(job.body.setup.reference_mode, 'aruco_pair');
+});
