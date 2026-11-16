@@ -25,9 +25,7 @@ def raised_rows(count=5, height=90.0, incomplete=False):
         angles += cycle[:23]
     rows = []
     for i, angle in enumerate(angles):
-        values = {"arm_trunk_angle_deg": angle, "trunk_tilt_deg": 0.0,
-                  "head_trunk_angle_deg": 10.0, "arm_elevation_deg": angle,
-                  "elbow_angle_deg": 180.0, "shoulder_rise_ratio": 0.0}
+        values = {"arm_elevation_deg": angle, "elbow_angle_deg": 180.0}
         rows.append({"frame": i, "time_s": i / 10, "duration_s": .1,
                      "raw": values, "smooth": dict(values), "reasons": {name: [] for name in METRICS}})
     return rows
@@ -179,7 +177,6 @@ def test_pipeline_writes_raised_protocol_and_uses_observed_trajectories(tmp_path
     measured = pipeline.analyze_video(tmp_path / "synthetic.mp4", output, "right", "right", estimator=estimator,
                                      capture_protocol=RAISED_FLEXION_PROTOCOL)
     assert len(measured["repetitions"]) == 5
-    assert measured["marker_baseline"]["pose"] == "raised_arm"
     assert measured["representative_series"] == "raw"
     assert "raw_landmark_jitter_affects_peak_and_speed" in measured["limitations"]
     saved = json.loads((output / "result.json").read_text())

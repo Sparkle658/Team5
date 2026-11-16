@@ -1,7 +1,7 @@
 """Legacy v1 blind labels: shoulder, elbow, hip, ear; no model outputs are loaded.
 
 This GUI is retained for existing shoulder-flexion-side-v1 records. It does NOT
-label upper-body-side-v2 markers or validate the new marker-free measurements.
+validate the current camera-vertical upper-body measurements.
 
 a/d: previous/next frame; A/D: ten frames; n/p: next/previous predetermined frame;
 b/u/m: baseline/uniform/manual peak; 1..5: repetition; s: save; c: clear; q: quit.
@@ -110,7 +110,7 @@ def main() -> None:
     parser.add_argument("--facing-direction", choices=("left", "right"), required=True)
     parser.add_argument("--out", required=True, type=Path, help="라벨러별 별도 CSV")
     args = parser.parse_args()
-    print("기존 shoulder-flexion-side-v1 기록 전용 도구입니다. 상체 표식/화면 기준 v2 지표 검증에는 사용할 수 없습니다.")
+    print("기존 shoulder-flexion-side-v1 기록 전용 도구입니다. 화면 기준 v2 지표 검증에는 사용할 수 없습니다.")
     info = inspect_video(args.video)
     targets = sorted(set([min(range(len(info.timestamps)), key=lambda i: abs(info.timestamps[i] - t)) for t in [0.5, 1.5, 2.5] + list(np.linspace(3, max(3, info.duration - 0.2), 9))]))
     state, index, rep_no, tag = LabelState(), targets[0], 0, "baseline"

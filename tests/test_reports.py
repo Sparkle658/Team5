@@ -77,6 +77,37 @@ def test_csv_preserves_missing_zero_and_negative_measurements_and_escapes_text()
     assert "오른쪽 어깨" in row["pain_regions"]
 
 
+def test_current_reports_show_camera_angles_and_archived_reports_keep_original_values(tmp_path, monkeypatch):
+    import backend.reports as reports
+
+    archived = sample_session()
+    archived["setup"]["reference_mode"] = "aruco_pair"
+    archived["analysis"]["result"]["reference_mode"] = "aruco_pair"
+    archived["analysis"]["result"]["versions"]["metric"] = "upper-body-2d-v2"
+    current = copy.deepcopy(archived)
+    current["setup"]["reference_mode"] = "none"
+    current["analysis"]["result"]["reference_mode"] = "none"
+    metric = copy.deepcopy(archived["analysis"]["result"]["metrics"]["arm_trunk_angle_deg"])
+    current["analysis"]["result"]["metrics"] = {"arm_elevation_deg": metric, "elbow_angle_deg": {**metric, "value": 170}}
+    assert reports._display_metrics(current) == ("arm_elevation_deg", "elbow_angle_deg")
+    assert reports._display_metrics(archived) == ("arm_trunk_angle_deg", "trunk_tilt_deg", "head_trunk_angle_deg")
+    rows = list(csv.DictReader(io.StringIO(export_csv([archived, current]).decode("utf-8-sig"))))
+    assert rows[0]["arm_trunk_angle_deg_value"] == "125.123"
+    assert rows[1]["arm_trunk_angle_deg_value"] == ""
+    assert rows[1]["arm_elevation_deg_value"] == "125.123"
+    assert rows[1]["elbow_angle_deg_value"] == "170.0"
+    paragraphs = []
+    original = reports._paragraph
+    def capture(value, style):
+        paragraphs.append(str(value))
+        return original(value, style)
+    monkeypatch.setattr(reports, "_paragraph", capture)
+    assert export_pdf([current], tmp_path).startswith(b"%PDF-")
+    assert not any("표식" in text or "이전 표면 기준축" in text for text in paragraphs)
+    assert export_pdf([archived], tmp_path).startswith(b"%PDF-")
+    assert any("이전 표면 기준축" in text for text in paragraphs)
+
+
 def test_other_pain_location_csv_and_pdf_preserve_free_text(tmp_path, monkeypatch):
     import backend.reports as reports
 

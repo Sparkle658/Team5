@@ -22,7 +22,7 @@ from backend.capture_checks import CaptureCheckService, router as capture_checks
 from backend.pain_events import router as pain_events_router, session_pain_onset, validate_pain_onset
 from backend.notifications import NotificationService, router as notifications_router
 from backend.schemas import (
-    AnalysisCreate, AnalysisResponse, CaptureSetup, HealthResponse, MovementCatalogResponse,
+    AnalysisCreate, AnalysisResponse, StoredCaptureSetup, HealthResponse, MovementCatalogResponse,
     SessionCreate, SessionListResponse, SessionPatch, SessionResponse, SYMPTOM_ADDITIVE_FIELDS, VideoResponse,
 )
 from backend.settings import DATA_DIR, MAX_BYTES, movement_catalog, resolve_protocol
@@ -97,15 +97,22 @@ def session_public(connection, row):
     return value
 
 
-def validate_link(connection, video_id, analysis_id, setup, owner_user_id):
+def validate_link(connection, video_id, analysis_id, setup, owner_user_id, *, previous_setup=None):
     if video_id:
         required(connection, "videos", video_id, owner_user_id)
     if analysis_id:
         analysis = required(connection, "analyses", analysis_id, owner_user_id)
         if analysis["video_id"] != video_id:
             raise HTTPException(409, "분석 결과와 선택한 영상이 다릅니다.")
-        if CaptureSetup.model_validate(json.loads(analysis["setup"])).model_dump() != CaptureSetup.model_validate(setup).model_dump():
+        if StoredCaptureSetup.model_validate(json.loads(analysis["setup"])).model_dump() != StoredCaptureSetup.model_validate(setup).model_dump():
             raise HTTPException(409, "분석의 촬영 조건과 기록의 조건이 다릅니다. 다시 분석하거나 분석 연결을 해제하세요.")
+    elif setup.get("reference_mode", "none") != "none" and (
+        previous_setup is None or StoredCaptureSetup.model_validate(setup).model_dump()
+        != StoredCaptureSetup.model_validate(previous_setup).model_dump()
+    ):
+        # An old setup can only be retained on its existing record or linked to its
+        # original analysis. It is never a way to create a new capture mode.
+        raise HTTPException(422, "새 기록은 현재 촬영 방식으로 저장해 주세요.")
 
 
 def filters(owner_user_id, date_from, date_to, movement_id):
@@ -291,6 +298,10 @@ def create_app(data_dir: Path | None = None, *, start_notifications: bool = True
                 if previous["request_hash"] != digest:
                     raise HTTPException(409, "저장 재시도의 내용이 변경되었습니다. 기존 요청을 먼저 확인하세요.")
                 return session_public(connection, previous)
+            if not payload.analysis_id:
+                # Old offline symptom-only requests have no measured result to relabel.
+                # Keep their original retry hash, but store the current capture mode.
+                value["setup"]["reference_mode"] = "none"
             validate_link(connection, payload.video_id, payload.analysis_id, value["setup"], member.id)
             validate_pain_onset(connection, value["symptoms"], payload.video_id, member.id)
             protocol = resolve_protocol(payload.movement_id, payload.setup.capture_protocol)
@@ -321,7 +332,8 @@ def create_app(data_dir: Path | None = None, *, start_notifications: bool = True
             current = required(connection, "sessions", session_id, member.id)
             setup = updates.get("setup", json.loads(current["setup"]))
             analysis_id = updates.get("analysis_id", current["analysis_id"])
-            validate_link(connection, current["video_id"], analysis_id, setup, member.id)
+            validate_link(connection, current["video_id"], analysis_id, setup, member.id,
+                          previous_setup=json.loads(current["setup"]))
             symptoms, timestamp = updates.get("symptoms", json.loads(current["symptoms"])), db.now()
             validate_pain_onset(connection, symptoms, current["video_id"], member.id)
             protocol = resolve_protocol(current["movement_id"], setup.get("capture_protocol"))

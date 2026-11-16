@@ -31,7 +31,7 @@ METRICS = {
     "head_trunk_angle_deg": "머리–몸통 상대 기울기",
     "arm_elevation_deg": "팔 거상각 · 화면 수직 기준",
     "elbow_angle_deg": "팔꿈치 각도",
-    "shoulder_rise_ratio": "어깨 상승 · 기준 표식 간격 대비",
+    "shoulder_rise_ratio": "이전 기준 길이 대비 어깨 상승",
     "external_rotation_deg": "능동 외회전 추정각 · 완료 반복 최대각의 평균",
 }
 QUALITY_LABELS = {
@@ -71,29 +71,6 @@ QUALITY_REASON_LABELS = {
     "person_missing": "사람이 검출되지 않은 구간 있음",
     "invalid_person_box": "사람 영역을 안정적으로 검출하지 못함",
     "degenerate_body_axis": "몸통 기준축을 안정적으로 계산할 수 없음",
-    "thorax_reference_missing": "흉곽 표식 기준이 없어 상대 지표를 계산하지 않음",
-    "marker_baseline_missing": "처음 3초의 표식 기준 길이·위치가 확보되지 않음",
-    "baseline_marker_reference_missing": "처음 3초의 표식·어깨 기준이 부족함",
-    "baseline_marker_reference_missing_or_not_still": "표식 기준 구간이 부족하거나 움직임이 큼",
-    "reference_mode_none": "표식 없는 촬영으로 선택함",
-    "marker_pair_missing": "ID 0·ID 1 표식이 모두 보이지 않음",
-    "marker_duplicate_id": "같은 ID의 표식이 여러 개 보임",
-    "marker_invalid_corners": "표식 모서리를 안정적으로 읽지 못함",
-    "marker_outside_frame": "표식이 영상 밖에 있음",
-    "marker_degenerate_or_oblique": "표식이 작거나 비스듬하고 찌그러져 보임",
-    "marker_pair_degenerate": "표식 간격이 좁아 기준축 계산 불가",
-    "marker_pair_reversed": "표식 ID 0·ID 1의 위·아래 배치가 반대임",
-    "marker_axis_implausible": "표식축이 위·아래 배치와 크게 다름",
-    "marker_pair_scale_mismatch": "표식 크기·방향이 서로 다르게 보임",
-    "marker_person_reference_missing": "측정할 어깨 검출 누락으로 표식 연결 불가",
-    "marker_person_scale_missing": "상체 관절 부족으로 표식 위치 확인 불가",
-    "marker_separation_implausible": "상체 크기에 비해 표식 간격이 맞지 않음",
-    "marker_outside_selected_thorax_region": "표식이 선택한 상체 영역 밖에 있음",
-    "marker_person_box_invalid": "사람 영역을 확인하지 못함",
-    "marker_outside_selected_person": "표식이 검출된 사람 영역 밖에 있음",
-    "marker_runtime_unavailable": "표식 인식 기능을 불러오지 못함",
-    "marker_detection_failed": "해당 프레임 표식을 읽지 못함",
-    "thorax_tracking_gap_in_repetition": "반복 중 흉곽 기준 누락으로 상대 최대각 확정 불가",
     "timestamp_gap_at_least_0.5_seconds": "영상 시각 간격이 0.5초 이상 끊김",
     "degenerate_joint_vector": "관절 위치가 겹쳐 각도를 계산할 수 없음",
     "baseline_missing_or_not_still": "처음 3초의 기준 자세가 부족하거나 움직임이 큼",
@@ -115,21 +92,29 @@ QUALITY_REASON_LABELS = {
     "not_applicable_to_external_rotation": "외회전 동작에 적용하지 않는 지표",
     "external_rotation_geometry_too_small": "아래팔 또는 위팔의 영상 길이가 너무 짧아 계산 불가",
     "external_rotation_projection_out_of_domain": "아래팔 투영 길이비가 계산 가능한 범위를 벗어남",
-    "external_rotation_forearm_not_horizontal": "검사 측 아래팔이 화면에서 수평을 유지하지 않음",
-    "external_rotation_reference_arm_not_hanging": "반대 팔이 아래로 내려진 기준 자세를 유지하지 않음",
-    "external_rotation_upperarm_not_at_side": "검사 측 위팔이 몸통 옆의 기준 자세를 벗어남",
-    "external_rotation_shoulders_or_camera_tilted": "양어깨 또는 카메라의 기울기가 허용 범위를 벗어남",
+    "external_rotation_forearm_not_horizontal": "추정한 아래팔 위치에서 수평 조건을 확인하지 못함",
+    "external_rotation_reference_arm_not_hanging": "추정한 반대 팔 위치에서 아래로 내린 기준 자세를 확인하지 못함",
+    "external_rotation_upperarm_not_at_side": "추정한 위팔 위치에서 몸통 옆의 기준 자세를 확인하지 못함",
+    "external_rotation_shoulders_or_camera_tilted": "추정한 어깨선이 수평 조건을 벗어남",
     "external_rotation_front_view_not_established": "정면 배치를 확인할 영상 기하 조건이 부족함",
     "external_rotation_tracking_gap": "외회전 반복 중 영상·관절 추적이 끊김",
     "external_rotation_invalid_frame_in_attempt": "외회전 반복 중 측정 불가 프레임이 있어 반복에서 제외함",
     "external_rotation_return_not_observed": "시작 위치로 복귀하기 전에 동작 또는 영상이 끝남",
     "external_rotation_no_completed_repetitions": "완료된 유효 외회전 반복이 없음",
     "external_rotation_fewer_than_three_repetitions": "완료된 유효 외회전 반복이 3회 미만임",
+    "external_rotation_motion_too_brief": "움직임이 너무 짧아 완료 반복에서 제외함",
+    "external_rotation_bridged_geometry_gap": "최대각 이외 구간의 순간적인 기하 판정 탈락을 건너뛴 관찰 반복",
+    "external_rotation_unrepresentative_repetitions": "큰 동작이 제외되어 남은 동작 평균을 대표값으로 사용하지 않음",
+    "external_rotation_incomplete_larger_attempt": "더 큰 미완료 동작이 있어 완료 반복 평균의 문헌 비교를 보류함",
+    "external_rotation_peak_not_measurable": "동작은 확인했으나 최대각을 계산하지 못한 구간이 있음",
+    "external_rotation_angle_samples_missing": "동작 중 일부 구간의 각도를 계산하지 못함",
+    "external_rotation_minor_movement": "주요 반복보다 작은 움직임으로 별도 기록함",
+    "external_rotation_upperarm_not_down": "추정 팔꿈치가 어깨보다 아래에 있지 않음",
 }
 SETUP_LABELS = {
     "side": "측정 팔",
     "facing_direction": "화면상 바라보는 방향",
-    "reference_mode": "흉곽 기준 방식",
+    "reference_mode": "이전 측정 기준",
     "lens_height_cm": "렌즈 높이(cm)",
     "distance_cm": "촬영 거리(cm)",
     # In-app recordings derive these two from the motion sensor; older records were manual checks.
@@ -177,11 +162,19 @@ def _is_external_rotation(session: dict[str, Any]) -> bool:
     result = _result(session)
     return (session.get("movement_id") == "shoulder_external_rotation"
             or result.get("movement_id") == "shoulder_external_rotation"
-            or _dict(result.get("versions")).get("metric") == "external-rotation-2d-v1")
+            or _dict(result.get("versions")).get("metric") in {"external-rotation-2d-v1", "external-rotation-2d-v2", "external-rotation-2d-v3", "external-rotation-2d-v4"})
 
 
 def _display_metrics(session: dict[str, Any]) -> tuple[str, ...]:
-    return ("external_rotation_deg",) if _is_external_rotation(session) else tuple(name for name in METRICS if name != "external_rotation_deg")
+    if _is_external_rotation(session):
+        return ("external_rotation_deg",)
+    result = _result(session)
+    version = _dict(result.get("versions")).get("metric")
+    reference = result.get("reference_mode", _dict(session.get("setup")).get("reference_mode", "none"))
+    if not result or (version in ("upper-body-2d-v2", RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION) and reference == "none"):
+        return ("arm_elevation_deg", "elbow_angle_deg")
+    # Archived results retain the metrics actually stored with their original meaning.
+    return tuple(name for name in METRICS if name != "external_rotation_deg" and name in _dict(result.get("metrics")))
 
 
 def _baseline_description(session: dict[str, Any]) -> str:
@@ -287,7 +280,7 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
         "comparison_key", *SETUP_LABELS, *DEVICE_LABELS, *EXTERNAL_ROTATION_SETUP_LABELS, "capture_notes", "pain_before", "pain_during", *SYMPTOM_TIMING_FIELDS,
         "shoulder_pain_before", "shoulder_pain", "pain_regions", "other_pain_location", "other_pain_score", "group_pain", "neck_pain", "arm_tingling", "situations",
         "treatments", "exercise", "notes", "versions", "processing_seconds",
-        "repetition_reference", "dynamics", "marker_baseline", "capture_protocol", "protocol_version", "baseline_reference",
+        "repetition_reference", "dynamics", "capture_protocol", "protocol_version", "baseline_reference",
         "pain_onset_observation", "pain_onset_time_s", "pain_onset_angle_deg", "pain_onset_frame_time_s", "pain_onset_angle_status", "pain_onset_angle_reference",
         "observed_motion", "movement_attempts", "observed_max_angle_deg", "observed_max_time_s", "observed_completed_count", "observed_partial_count",
         "repetitions", "research_reference",
@@ -330,7 +323,6 @@ def export_csv(sessions: list[dict[str, Any]]) -> bytes:
             "processing_seconds": result.get("processing_seconds"),
             "repetition_reference": result.get("repetition_reference"),
             "dynamics": result.get("dynamics"),
-            "marker_baseline": result.get("marker_baseline"),
             "capture_protocol": setup.get("capture_protocol"),
             "protocol_version": _dict(result.get("versions")).get("protocol") or session.get("protocol_version"),
             "baseline_reference": result.get("baseline_reference"),
@@ -422,9 +414,11 @@ def _unit(name: str) -> str:
 
 
 def _metric_label(session: dict, name: str) -> str:
+    if name == "external_rotation_deg" and _dict(_result(session).get("versions")).get("metric") == "external-rotation-2d-v4":
+        return "능동 외회전 추정각 · 완료 반복 관측 최대각의 평균"
     if _dict(_result(session).get("versions")).get("metric") in ("upper-body-2d-v2", RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION):
-        labels = {"arm_trunk_angle_deg": "팔–흉곽 표식축 각도", "trunk_tilt_deg": "흉곽 표식축 기울기",
-                  "head_trunk_angle_deg": "머리–흉곽 표식축 상대 기울기"}
+        labels = {"arm_trunk_angle_deg": "팔–이전 표면 기준축 각도", "trunk_tilt_deg": "이전 표면 기준축 기울기",
+                  "head_trunk_angle_deg": "머리–이전 표면 기준축 상대 기울기"}
         return labels.get(name, METRICS[name])
     return METRICS[name]
 
@@ -460,7 +454,10 @@ def _representative_image(data_dir: Path, session: dict[str, Any]) -> tuple[Path
             peak_frame = _result(session).get("representative_peak_frame")
             if _is_external_rotation(session):
                 if peak_frame is not None:
-                    source = "완료 외회전 반복의 최고점" if _result(session).get("representative_is_completed_rep_peak") else "관찰된 외회전 최고점 · 완료 반복 없음"
+                    if _result(session).get("representative_is_completed_rep_peak"):
+                        source = "완료 외회전 반복의 최고점"
+                    else:
+                        source = "관찰된 외회전 최고점 · 대표 평균에 사용하지 않은 동작" if _result(session).get("repetitions") else "관찰된 외회전 최고점 · 완료 반복 없음"
                     return path, f"분석 대표 프레임 · {source} (프레임 {peak_frame})"
                 return path, "분석 대표 프레임 · 관찰 프레임이며 유효 완료 반복의 최고점으로 확정하지 못했습니다."
             if _dict(_result(session).get("versions")).get("metric") == COMFORT_METRIC_VERSION:
@@ -498,6 +495,10 @@ def _quality_reasons(reasons: Any) -> str:
             labels.append(QUALITY_REASON_LABELS[reason])
             continue
         label = str(reason)
+        # Legacy result reasons are readable, without reviving capture instructions.
+        if "marker" in label or label.startswith("thorax_") or label == "reference_mode_none":
+            labels.append("이전 측정 기준을 확보하지 못한 구간")
+            continue
         for suffix, description in suffixes.items():
             if label.endswith(suffix):
                 part = label[:-len(suffix)]
@@ -615,9 +616,9 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         _paragraph(f"기록 {len(sessions)}개 · 생성 {datetime.now(ZoneInfo('Asia/Seoul')):%Y-%m-%d %H:%M} (한국 시간)", base),
         _paragraph(
             "이 보고서는 영상에서 관찰한 움직임과 사용자가 입력한 증상을 함께 제공합니다. "
-            "지표는 각 동작의 촬영 방향과 계산법에 따른 2차원 관찰·추정값입니다. 표식축은 피부·옷 표면의 기준이며 해부학적 흉곽축이 아닙니다. "
-            "화면 수직 기준 팔 각도에는 몸통 기울기가 포함됩니다. 몸통 기울기는 흉추 후만각이 아니며, "
-            "머리–몸통 상대 기울기는 CVA 또는 해부학적 경추 각도가 아닙니다. "
+            "지표는 각 동작의 촬영 방향과 계산법에 따른 2차원 관찰·추정값입니다. "
+            "팔 거상각은 화면 수직선 기준이며 몸통 기울기를 보정한 값이 아닙니다. "
+            "이전 기록은 당시 계산 기준과 저장된 값을 유지하며 서로 다른 기준의 각도를 같은 측정값으로 비교하지 않습니다. "
             "각도만으로 질환, 통증의 원인, 발생 확률 또는 치료 효과를 판정하지 않습니다.", base,
         ),
         _paragraph(
@@ -692,7 +693,9 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         version = _dict(result.get("versions")).get("metric")
         upper_body = version in ("upper-body-2d-v2", RAISED_METRIC_VERSION, COMFORT_METRIC_VERSION)
         if _is_external_rotation(session):
-            story.append(_paragraph("능동 외회전 대표값은 완료된 유효 반복별 최대각의 산술평균입니다. 정면 영상의 아래팔 투영 길이비를 이용한 추정이며, 팔꿈치의 실제 90° 굽힘과 깊이는 이 영상만으로 확인하지 못합니다. 부분 동작은 완료 반복 평균에 넣지 않습니다.", small))
+            peak_description = ("능동 외회전 대표값은 완료 반복별 관측 최대각의 산술평균입니다. 0.15초 연속 관측으로 뒷받침된 각도만 사용하며, 동작 최대 지점이 관측되지 않으면 대표값을 보류합니다. "
+                                if version == "external-rotation-2d-v4" else "능동 외회전 대표값은 완료된 유효 반복별 최대각의 산술평균입니다. ")
+            story.append(_paragraph(peak_description + "정면 영상의 아래팔 투영 길이비를 이용한 추정이며, 팔꿈치의 실제 90° 굽힘과 깊이는 이 영상만으로 확인하지 못합니다. 부분 동작은 완료 반복 평균에 넣지 않습니다.", small))
             observed = _dict(result.get("observed_motion"))
             if observed:
                 story.append(_paragraph(f"관찰 최대 외회전각 {_decimal(observed.get('max_angle_deg'))} · 완료 동작 {_text(observed.get('completed_count'))}회 · 부분 동작 {_text(observed.get('partial_count'))}회 · 제외 동작 {_text(observed.get('excluded_count'))}회", base))
@@ -718,7 +721,7 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
         else:
             story.append(_paragraph(
                 ("대표값은 유효 반복의 중앙값입니다. 상체 v2의 반복은 화면 수직 기준 팔 각도로 구분하며, "
-                 "표식 상대각의 최대 시점에 흉곽·머리·어깨 상승을 함께 기록합니다. 어깨 상승의 배수 단위는 기준 표식 간격 대비입니다. "
+                 "팔꿈치 각도는 팔 최대 거상 시점의 값입니다. 이전 분석의 상대 지표는 저장 당시 기준으로 보존합니다. "
                  if upper_body else "대표값은 유효 반복의 중앙값이며, 몸통·머리는 각 반복의 팔 최대 거상 시점 값입니다. ")
                 + "시작 대비 값은 반복별 변화량의 중앙값입니다. —는 측정값 또는 기준 자세가 없음을 뜻합니다.", small,
             ))
@@ -795,6 +798,10 @@ def export_pdf(sessions: list[dict[str, Any]], data_dir: Path) -> bytes:
             setup_labels.pop("facing_direction", None)
         for key, label in setup_labels.items():
             value = setup.get(key)
+            if key == "reference_mode":
+                if value in (None, "none"):
+                    continue
+                value = "이전 표면 기준축"
             if key in ("side", "facing_direction"):
                 value = direction_labels.get(value, value)
             elif key == "camera_facing":

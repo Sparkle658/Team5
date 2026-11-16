@@ -59,13 +59,13 @@ def seed_video(client):
     return "video-er"
 
 
-def saved_record(client):
+def saved_record(client, analysis_result=None):
     video_id = seed_video(client)
     response = client.post("/analyses", json={"request_id": "analyse-er", "video_id": video_id, "setup": SETUP})
     assert response.status_code == 202, response.text
     analysis_id = response.json()["id"]
     with db.transaction(client.app.state.data_dir) as connection:
-        connection.execute("UPDATE analyses SET status='completed',progress=1,result=? WHERE id=?", (db.encode(result()), analysis_id))
+        connection.execute("UPDATE analyses SET status='completed',progress=1,result=? WHERE id=?", (db.encode(result() if analysis_result is None else analysis_result), analysis_id))
     output = client.app.state.data_dir / "analyses" / analysis_id
     output.mkdir(parents=True)
     (output / "frames.csv").write_text("frame,time_s,external_rotation_deg_raw,external_rotation_deg_smooth,external_rotation_deg_reasons,arm_elevation_deg_raw\n"
@@ -126,6 +126,87 @@ def test_er_api_roundtrip_links_signed_external_rotation_not_elevation(client):
         assert response.json()["angle_reference"] == "external_rotation_2d"
     restored = client.get(f"/sessions/{record['id']}").json()
     assert restored["setup"]["external_rotation_setup_confirmed"] is True
+
+
+@pytest.mark.parametrize("version", ["v2", "v3", "v4"])
+def test_withheld_representative_survives_save_read_and_export(client, version):
+    from analysis.external_rotation import summarize as summarize_er
+    source = summarize_er([], 8.)
+    source["versions"].update(metric=f"external-rotation-2d-{version}", quality=f"external-rotation-pilot-{version}")
+    source["metrics"]["external_rotation_deg"]["quality"]["reasons"].append("external_rotation_unrepresentative_repetitions")
+    source["observed_motion"]["max_angle_deg"] = 75.
+    record = saved_record(client, source)
+    restored = client.get(f"/sessions/{record['id']}")
+    assert restored.status_code == 200
+    assert restored.json()["analysis"]["result"] == source
+    assert source["versions"]["metric"] == f"external-rotation-2d-{version}"
+    assert record["pain_onset_observation"]["angle_reference"] == "external_rotation_2d"
+    assert client.get(f"/analyses/{record['analysis_id']}/angle-at", params={"time_s": 0}).json()["angle_deg"] == -4
+    row = list(csv.DictReader(io.StringIO(export_csv([record]).decode("utf-8-sig"))))[0]
+    assert row["external_rotation_deg_value"] == ""
+    assert export_pdf([record], client.app.state.data_dir).startswith(b"%PDF-")
+    old = copy.deepcopy(record)
+    old["analysis"]["result"]["versions"].update(metric="external-rotation-2d-v1", quality="external-rotation-pilot-v1")
+    assert comparison_key(old) != comparison_key(record)
+
+
+@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4"])
+def test_version_only_er_results_keep_pain_angle_and_report_semantics(version):
+    from backend.pain_events import _angle_reference
+    from backend.reports import _display_metrics, _metric_label
+    source = {"versions": {"metric": f"external-rotation-2d-{version}"},
+              "metrics": {"external_rotation_deg": {"value": 50}}}
+    record = {"analysis": {"result": source}}
+    assert _angle_reference({"result": source}) == "external_rotation_2d"
+    assert _angle_reference({"result": db.encode(source)}) == "external_rotation_2d"
+    assert _display_metrics(record) == ("external_rotation_deg",)
+    label = _metric_label(record, "external_rotation_deg")
+    assert ("관측 최대각" in label) is (version == "v4")
+
+
+@pytest.mark.parametrize("peak_measurable", [True, False])
+def test_v4_supported_peaks_and_missing_angle_caution_survive_save_read_export(client, peak_measurable):
+    source = result()
+    source["versions"].update(metric="external-rotation-2d-v4", quality="external-rotation-pilot-v4")
+    source["attempts"] = []
+    for number, angle in enumerate((40., 50., 60.), start=1):
+        supported = peak_measurable or number != 1
+        source["attempts"].append({"attempt_no": number, "status": "completed", "reason": None,
+            "start_time_s": (number - 1) * 4., "end_time_s": number * 4.,
+            "peak_time_s": number * 4. - 2., "peak_angle_deg": angle,
+            "peak_measurable": supported, "observed_peak_angle_deg": angle + 5.,
+            "observed_peak_frame": number * 40 - 22, "observed_peak_time_s": number * 4. - 2.2,
+            "baseline_angle_deg": 0., "excursion_deg": angle,
+            "peak_support": {"method": "continuous_valid_angle_window", "minimum_window_seconds": .15,
+                             "sample_window_seconds": .2 if supported else .1, "phase_peak_observed": supported},
+            "quality_warnings": ["external_rotation_angle_samples_missing"]
+                + ([] if supported else ["external_rotation_peak_not_measurable"])})
+    source["repetitions"] = [{**attempt, "rep_no": attempt["attempt_no"], "metrics": {
+        "external_rotation_deg": {"value": attempt["peak_angle_deg"] if attempt["peak_measurable"] else None,
+                                  "valid": attempt["peak_measurable"]}}} for attempt in source["attempts"]]
+    source["observed_motion"] = {"max_angle_deg": 65., "tracked_ratio": .9, "completed_count": 3,
+        "measured_count": 3 if peak_measurable else 2, "partial_count": 0, "excluded_count": 0,
+        "reference": "contralateral_forearm_projection"}
+    metric = source["metrics"]["external_rotation_deg"]
+    metric["value"] = 50. if peak_measurable else None
+    metric["quality"].update(status="caution" if peak_measurable else "unavailable",
+        valid_rep_count=3 if peak_measurable else 2, reasons=["external_rotation_angle_samples_missing"]
+            + ([] if peak_measurable else ["external_rotation_peak_not_measurable"]))
+    source["research_reference"]["threshold_comparison"] = "unavailable"
+    assert AnalysisResultResponse.model_validate(source).model_dump(exclude_unset=True) == source
+    record = saved_record(client, source)
+    restored = client.get(f"/sessions/{record['id']}")
+    assert restored.status_code == 200
+    assert restored.json()["analysis"]["result"] == source
+    assert record["pain_onset_observation"]["angle_reference"] == "external_rotation_2d"
+    assert record["pain_onset_observation"]["angle_deg"] == -4
+    row = list(csv.DictReader(io.StringIO(export_csv([record]).decode("utf-8-sig"))))[0]
+    assert row["external_rotation_deg_value"] == ("50.0" if peak_measurable else "")
+    assert export_pdf([record], client.app.state.data_dir).startswith(b"%PDF-")
+    for version in ("v1", "v2", "v3"):
+        older = copy.deepcopy(record)
+        older["analysis"]["result"]["versions"].update(metric=f"external-rotation-2d-{version}", quality=f"external-rotation-pilot-{version}")
+        assert comparison_key(older) != comparison_key(record)
 
 
 def test_worker_preserves_er_metric_and_research_reference(client, monkeypatch):

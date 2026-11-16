@@ -72,7 +72,7 @@ def evaluate(manifest_path: Path) -> dict:
         if result is not None and result.get("versions", {}).get("metric") != LEGACY_METRIC_VERSION:
             raise ValueError(
                 f"{session_id}: 이 평가 도구는 2d-angles-v1 기록 전용입니다. "
-                "상체 v2의 화면 기준/표식 기준 지표를 기존 골반 기준 라벨과 비교할 수 없습니다. "
+                "상체 v2의 화면 기준 지표를 기존 골반 기준 라벨과 비교할 수 없습니다. "
                 "v1 manifest를 분리하고 신규 측정은 docs/validation.md의 v2 검증 항목을 따르세요."
             )
         if result is not None and result.get("side") != record["side"]:

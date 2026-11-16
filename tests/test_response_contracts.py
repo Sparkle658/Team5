@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from backend.schemas import AnalysisResultResponse, CaptureSetup, MetricResult, MovementCatalogResponse, VideoResponse
+from backend.schemas import AnalysisMetrics, AnalysisResultResponse, CaptureSetup, MetricResult, MovementCatalogResponse, VideoResponse
 from backend.settings import movement_catalog
 
 
@@ -68,3 +68,16 @@ def test_upper_body_reference_is_explicit_and_ratio_is_not_an_angle():
     })
     assert metric.model_dump()["unit"] == "ratio"
     assert metric.value == 0.125
+
+
+def test_current_metrics_do_not_require_retired_measurements():
+    unavailable = {"value": None, "baseline": None, "change": None,
+                   "quality": {"status": "unavailable", "valid_duration_ratio": 0, "valid_rep_count": 0,
+                               "longest_missing_seconds": 3, "reasons": ["person_missing"], "baseline_valid": False}}
+    current = {"arm_elevation_deg": unavailable, "elbow_angle_deg": unavailable}
+    assert AnalysisMetrics.model_validate(current).model_dump(exclude_unset=True) == current
+    external_rotation = {"external_rotation_deg": unavailable}
+    assert AnalysisMetrics.model_validate(external_rotation).model_dump(exclude_unset=True) == external_rotation
+    for invalid in ({}, {"arm_elevation_deg": None}):
+        with pytest.raises(ValidationError):
+            AnalysisMetrics.model_validate(invalid)

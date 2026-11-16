@@ -49,9 +49,6 @@ def test_retry_hash_ignores_movement_id_when_old_client_omitted_it():
     assert request_value(new)["setup"]["movement_id"] == "shoulder_flexion"
 
 
-def test_pipeline_rejects_markers_and_unknown_movements_before_reading_video(tmp_path):
-    with pytest.raises(ValueError):
-        analyze_video(tmp_path / "missing.mp4", tmp_path, "left", "left", reference_mode="aruco_pair",
-                      movement_id="shoulder_abduction")
+def test_pipeline_rejects_unknown_movements_before_reading_video(tmp_path):
     with pytest.raises(ValueError):
         analyze_video(tmp_path / "missing.mp4", tmp_path, "left", "left", movement_id="neck_rotation")
