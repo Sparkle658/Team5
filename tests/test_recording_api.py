@@ -127,7 +127,49 @@ def test_legacy_symptoms_keep_original_response_loss_retry_hash(client):
     assert "other_pain_score" not in symptoms
     assert "shoulder_pain" not in symptoms
     assert "shoulder_pain_before" not in symptoms
+    assert "arm_tingling_score" not in symptoms
     assert symptoms["pain_before"] == 0
+
+
+@pytest.mark.parametrize("presence,score", [(True, 0), (True, 10), (True, None), (False, None), (None, 5)])
+def test_arm_tingling_score_roundtrip_retry_and_patch(client, presence, score):
+    payload = session_payload(symptoms={"arm_tingling": presence, "arm_tingling_score": score})
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201, created.text
+    record_id = created.json()["id"]
+    assert client.post("/sessions", json=payload).json()["id"] == record_id
+    restored = client.get(f"/sessions/{record_id}").json()["symptoms"]
+    assert restored["arm_tingling"] is presence
+    assert restored["arm_tingling_score"] == score
+    assert client.get("/sessions").json()["items"][0]["symptoms"] == restored
+    changed_payload = {**payload, "symptoms": {"arm_tingling": presence, "arm_tingling_score": 4}}
+    assert client.post("/sessions", json=changed_payload).status_code == 409
+    for changed_score in (0, None):
+        changed = client.patch(f"/sessions/{record_id}", json={
+            "symptoms": {**restored, "arm_tingling_score": changed_score},
+        })
+        assert changed.status_code == 200
+        assert changed.json()["symptoms"]["arm_tingling_score"] == changed_score
+        assert client.get(f"/sessions/{record_id}").json()["symptoms"]["arm_tingling_score"] == changed_score
+
+
+@pytest.mark.parametrize("presence", [True, False, None])
+def test_legacy_arm_tingling_presence_never_invents_a_score(client, presence):
+    payload = session_payload(symptoms={"arm_tingling": presence})
+    created = client.post("/sessions", json=payload)
+    assert created.status_code == 201
+    record_id = created.json()["id"]
+    assert client.post("/sessions", json=payload).json()["id"] == record_id
+    symptoms = client.get(f"/sessions/{record_id}").json()["symptoms"]
+    assert symptoms["arm_tingling"] is presence
+    assert "arm_tingling_score" not in symptoms
+
+
+@pytest.mark.parametrize("score", [-1, 11, 2.5, True, "3", []])
+def test_arm_tingling_score_requires_a_strict_integer_in_range(client, score):
+    response = client.post("/sessions", json=session_payload(symptoms={"arm_tingling": True, "arm_tingling_score": score}))
+    assert response.status_code == 422
+    assert client.get("/sessions").json()["total"] == 0
 
 
 def test_other_pain_location_roundtrip_retry_and_patch(client):

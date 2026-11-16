@@ -138,6 +138,10 @@ def register(payload: RegisterRequest, request: Request):
             connection.execute("""INSERT INTO users
                 (id,email,nickname,password_hash,participant_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)""",
                 (member_id, email, payload.nickname, hashed, participant_id, timestamp, timestamp))
+            if payload.birth_year is not None:
+                connection.execute("""INSERT INTO member_peer_profiles
+                    (user_id,birth_year,sex,updated_at) VALUES (?,?,?,?)""",
+                    (member_id, payload.birth_year, payload.sex, timestamp))
             return issue_session(connection, {"id": member_id, "email": email, "nickname": payload.nickname})
     except sqlite3.IntegrityError as exc:
         # Covers simultaneous registration of the same canonical email.
