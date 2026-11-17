@@ -1,5 +1,7 @@
 """Legacy v1 two-rater evaluation; rejects upper-body v2 measurement definitions.
 
+For marker-free v2 recordings use `analysis.evaluate_v2` instead.
+
 Never promotes a candidate MDC to clinical evidence.
 
 Manifest: {"records": [{"session_id": "S1", "participant_id": "P1",

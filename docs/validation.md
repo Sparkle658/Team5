@@ -10,7 +10,7 @@
 
 새 촬영은 몸에 부착물을 붙이지 않는 방식으로 통일합니다. 측면의 `upper-body-side-comfort-v1`·`upper-body-side-v2`와 정면의 `upper-body-front-abduction-v1` 자료를 각각 평가합니다. 원시 좌표를 사용하는 편안한 범위/raised 계산과 기존 평활화 계산도 버전별로 분리합니다.
 
-**아래 기존 라벨링 GUI와 평가 명령은 어깨–골반 축을 쓰는 v1 자료 전용**입니다. v1의 상대각 라벨을 현재 화면 기준 팔 각도의 정답으로 사용하지 않습니다. 현재 계산법을 위한 독립 라벨링 GUI와 통계 자동화는 아직 제공하지 않으며, 다음 검증을 수행한 것으로 간주하지 않습니다.
+**아래 [기존 v1 라벨링](#기존-v1-라벨링)·[기존 v1 평가 manifest](#기존-v1-평가-manifest)의 GUI와 평가 명령은 어깨–골반 축을 쓰는 v1 자료 전용**입니다. v1의 상대각 라벨을 현재 화면 기준 팔 각도의 정답으로 사용하지 않습니다. 현재 계산법의 화면 기준 팔 거상각·외전각, 팔꿈치 각도, 짧은 간격 반복측정은 아래 [v2 라벨링·평가](#표식-없는-v2-라벨링평가) 도구로 평가합니다. 반복·최고점 시각, 속도·구간 정보, 부분 실패 유형은 아직 자동으로 평가하지 않습니다. 실제 자료로 다음 검증을 수행하기 전에는 수행한 것으로 간주하지 않습니다.
 
 | 확인 항목 | 필요한 참조 자료와 비교 |
 |---|---|
@@ -41,6 +41,66 @@
 5. 두 라벨러는 모델 결과와 상대방 라벨을 보지 않고 같은 영상의 기준점을 표시합니다.
 
 참여자 ID는 P1/P2처럼 익명으로 기록합니다. 영상·원시 좌표·라벨·증상은 Git에 포함하지 않습니다.
+
+## 표식 없는 v2 라벨링·평가
+
+대상: `upper-body-side-comfort-v1`(앞으로 들기), `upper-body-side-raised-v1`, `upper-body-side-v2`, `upper-body-front-abduction-v1`(옆으로 들기)의 표식 없는 기록. v1 기록·표식(aruco) 기록은 거부합니다.
+
+능동 외회전(`upper-body-front-external-rotation-v1`, `external_rotation_deg`)은 **반복측정(MDC 후보)·측정 불가율·기록 시간만** 같은 명령으로 계산합니다. 대표값은 작업자가 저장한 값(v4: 완료 반복 관측 최대각의 평균)을 그대로 쓰며, 작업자가 대표값을 보류한 기록은 측정 불가로 셉니다. 계산 버전(v1~v4)마다 별도 그룹입니다. 외회전의 정확도는 화면 라벨이 아니라 각도계·3D 장비 비교가 필요하므로([외회전 검증 계획](external-rotation.md#검증-계획--실제-참여자-검증은-미수행)) 라벨을 넣어도 무시하고 경고를 남깁니다. 기록표의 동작은 `바깥으로 돌리기`로 적습니다.
+
+### 라벨링 (`analysis.label_tool_v2`)
+
+처음 하는 사람은 화면 조작과 점 찍는 위치를 그림 없이 단계별로 정리한 [라벨링 따라 하기](labeling-guide.md)를 먼저 보세요.
+
+```bash
+.venv/bin/python -m analysis.label_tool_v2 --video /absolute/path/video.mp4 --session-id S1 --measurer A --side right --out data/study/labels/A.csv
+.venv/bin/python -m analysis.label_tool_v2 --video /absolute/path/video.mp4 --session-id S1 --measurer B --side right --out data/study/labels/B.csv
+```
+
+- 어깨 → 팔꿈치 → (선택) 손목 순서로 클릭합니다. 골반·귀·표식은 표시하지 않습니다.
+- 각도는 분석 작업자와 **같은 함수**(`analysis.metrics.calculate_metrics`)로 계산합니다. 라벨과 모델의 차이는 관절 위치 차이만 반영합니다.
+- `b` 기준 자세(처음 3초), `u` 공통 프레임, `m` 최고점 + 반복 번호(`1`~`3`). 두 라벨러는 같은 b/u 프레임을 표시하고, 최고점은 각자 독립적으로 고릅니다.
+- 모델 결과와 상대방 라벨을 보지 않습니다. 라벨 CSV는 Git에 넣지 않습니다.
+
+### 촬영 기록표
+
+촬영할 때마다 [`docs/templates/capture-log-template.xlsx`](templates/capture-log-template.xlsx)의 첫 시트에 한 줄씩 적습니다(작성 방법·예시 시트 포함). 각 행의 **분석 ID 앞 8자리**로 앱 기록 CSV와 연결합니다. 앱이 저장하지 않는 촬영 시각, 회차, 폰 재설치, 기록 시간, 재촬영 횟수만 손으로 적습니다. 채운 기록표는 `data/study/`에 두고 Git에 넣지 않습니다.
+
+### 평가 (`analysis.evaluate_v2`)
+
+**앱 CSV + 기록표 (권장, 서버 파일 불필요)**
+
+```bash
+.venv/bin/python -m analysis.evaluate_v2 --records-csv data/study/records.csv --log data/study/capture-log.xlsx --out data/study/evaluation_v2.json
+# 정확도까지: 앱에서 내려받은 영상별 프레임 CSV 폴더와 두 라벨 파일 추가
+.venv/bin/python -m analysis.evaluate_v2 --records-csv data/study/records.csv --log data/study/capture-log.xlsx --frames-dir data/study/frames --labels data/study/labels/A.csv data/study/labels/B.csv --out data/study/evaluation_v2.json
+```
+
+- 반복측정 쌍은 같은 참여자·날짜·동작·팔의 회차 1·2로 자동 구성합니다. 폰 재설치 여부는 촬영 조건으로 그룹을 나눕니다.
+- 라벨링할 때 `--session-id`에는 기록표의 분석 ID(앞 8자리)를 그대로 씁니다.
+- 프레임 CSV는 앱의 "프레임별 CSV 내보내기" 파일(`frames-<분석ID>.csv`)을 이름 그대로 한 폴더에 모읍니다.
+- 결과 파일의 `capture_log`에 기록 시간(평균·3분 이내 비율), 재촬영 횟수, 결과별 건수가 들어갑니다. 실행하면 요약도 화면에 출력됩니다.
+- 엑셀(.xlsx)을 읽으려면 `openpyxl`이 필요합니다(`pip install -e ".[dev]"`). 없으면 기록표를 CSV로 저장해 넣어도 됩니다.
+
+**manifest + 서버 분석 폴더**
+
+manifest 형식은 v1과 같습니다. `label_files`가 없는 기록도 반복측정(MDC 후보)과 측정 불가율 계산에는 포함됩니다. 폰 재설치 같은 촬영 조건은 `conditions`에 적습니다(예: `{"phone_reset": true}`). 조건이 다르면 별도 그룹이 됩니다.
+
+```bash
+.venv/bin/python -m analysis.evaluate_v2 --manifest data/study/manifest.json --out data/study/evaluation_v2.json
+# 왼팔·오른팔을 한 그룹으로 합칠 때 (같은 사람의 양팔은 독립이 아님이 limitations에 기록됨)
+.venv/bin/python -m analysis.evaluate_v2 --manifest data/study/manifest.json --out data/study/evaluation_v2_pooled.json --pool-sides
+```
+
+| 산출값 | 의미 |
+|---|---|
+| `same_frame` | 같은 프레임에서 모델 각도와 두 라벨러 평균의 MAE·편향·95% 일치한계 |
+| `interrater` | 두 라벨러 사이 차이 |
+| `representative` | 영상 대표값 비교. 앞으로 들기(comfort)는 반복 최고점의 **최대**, 그 외는 **중앙값**으로 작업자와 같은 규칙 |
+| `short_interval_repeat` | 같은 쌍(trial 1·2, 기본 10분 이내, `--max-repeat-seconds`로 변경)의 자동값 차이. `sem = SD/√2`, `mdc95_candidate = 1.96 × SD`(10쌍 이상) |
+| `unavailable_video_ratio` | 분석 실패·측정 불가 영상 비율 |
+
+`mdc95`는 검토 전까지 항상 `null`이며, 후보값을 앱 기준에 자동 반영하지 않습니다. 라벨은 2D 관절 위치이므로 MAE는 실제 관절 가동범위의 정확도가 아니라 **관절 위치 추정의 정확도**입니다.
 
 ## 기존 v1 라벨링
 
