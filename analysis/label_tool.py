@@ -1,5 +1,7 @@
 """Legacy v1 blind labels: shoulder, elbow, hip, ear; no model outputs are loaded.
 
+For marker-free v2 recordings use `analysis.label_tool_v2` instead.
+
 This GUI is retained for existing shoulder-flexion-side-v1 records. It does NOT
 validate the current camera-vertical upper-body measurements.
 
