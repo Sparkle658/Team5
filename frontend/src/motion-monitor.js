@@ -60,6 +60,7 @@ import { isRecordDate, recordDateTimestamp, toRecordDate } from './lib/record-da
 import BodyChart from './body-chart'
 import { theme } from './theme'
 import { trendChange } from './lib/trend-change'
+import { dailyTrend } from './lib/daily-trend'
 import { GROUP_LABELS, regionLabel, selectedGroups } from './body-chart-data'
 
 const AccountMenuContext = createContext(() => {})
@@ -141,63 +142,74 @@ const Y_AXIS_WIDTH = 36
 
 function TrendChart({ records, movementId, emptyMessage }) {
   const [metricKey, setMetricKey] = useState('shoulder')
+  const [selectedDate, setSelectedDate] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
   const [width, setWidth] = useState(0)
-  const points = records.slice(0, 10).reverse()
   const availableMetrics = chartMetricsFor(records[0], movementId)
   const activeMetric = availableMetrics[metricKey] ? metricKey : 'shoulder'
   const m = availableMetrics[activeMetric]
-  const selected = points.find(item => item.id === selectedId) ?? points[points.length - 1]
-  const sameDayRecords = selected ? points.filter(item => toRecordDate(item.captured_at) === toRecordDate(selected.captured_at)) : []
-  const values = points.map(item => metricValue(item, m.key)).filter(value => value !== null)
+  // One point per day: several records on the same day are drawn as their mean.
+  const days = dailyTrend(records, item => metricValue(item, m.key))
+  const selectedDay = days.find(day => day.date === selectedDate) ?? days[days.length - 1]
+  const selectedRecord = selectedDay?.records.find(item => item.id === selectedId) ?? null
+  const showsAverage = !selectedRecord && selectedDay?.records.length > 1
+  const selectedValue = selectedRecord ? metricValue(selectedRecord, m.key) : selectedDay?.value ?? null
+  const values = days.map(day => day.value).filter(value => value !== null)
   const minimum = activeMetric === 'pain' ? 0 : values.length ? Math.floor(Math.min(...values) / 10) * 10 - 5 : 0
   const maximum = activeMetric === 'pain' ? 10 : values.length ? Math.ceil(Math.max(...values) / 10) * 10 + 5 : 10
   const ticks = Array.from({ length: 5 }, (_, i) => minimum + (maximum - minimum) * i / 4)
-  const firstTime = points.length ? recordDateTimestamp(points[0].captured_at) : 0
-  const lastTime = points.length ? recordDateTimestamp(points[points.length - 1].captured_at) : 0
-  const x = item => firstTime === lastTime ? width / 2 : CHART_PAD + (recordDateTimestamp(item.captured_at) - firstTime) / (lastTime - firstTime) * Math.max(0, width - CHART_PAD * 2)
+  const firstTime = days.length ? recordDateTimestamp(days[0].date) : 0
+  const lastTime = days.length ? recordDateTimestamp(days[days.length - 1].date) : 0
+  const x = day => firstTime === lastTime ? width / 2 : CHART_PAD + (recordDateTimestamp(day.date) - firstTime) / (lastTime - firstTime) * Math.max(0, width - CHART_PAD * 2)
   const y = value => CHART_PAD + (1 - (value - minimum) / (maximum - minimum)) * (CHART_HEIGHT - CHART_PAD * 2)
   const segments = [[]]
-  points.forEach(item => {
-    const value = metricValue(item, m.key)
-    if (value === null) segments.push([])
-    else segments[segments.length - 1].push(`${x(item)},${y(value)}`)
+  days.forEach(day => {
+    if (day.value === null) segments.push([])
+    else segments[segments.length - 1].push(`${x(day)},${y(day.value)}`)
   })
-  const selectedValue = metricValue(selected, m.key)
-  const baseline = points[0]
-  const change = selected && baseline && selected.id !== baseline.id
-    ? trendChange(m.key, metricValue(baseline, m.key), selectedValue) : null
+  const baseline = days[0]
+  const change = selectedDay && baseline && selectedDay.date !== baseline.date
+    ? trendChange(m.key, baseline.value, selectedValue) : null
+  const selectDay = day => { setSelectedDate(day.date); setSelectedId(null) }
+  const dayLabel = day => `${recordDate(day.date)} ${m.label} ${day.records.length > 1 ? `${day.records.length}회 평균 ` : ''}${measurement(day.value, m.unit)}`
   return <View style={{ gap: theme.space[16] }}>
     <View style={s.segment}>{Object.entries(availableMetrics).map(([key, item]) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === activeMetric }} onPress={() => setMetricKey(key)} style={[s.segmentItem, key === activeMetric && s.segmentItemActive]}>
       <Text style={[s.segmentText, key === activeMetric && s.segmentTextActive]}>{item.label}</Text>
     </Pressable>)}</View>
-    {!points.length ? <Text style={s.chartEmpty}>{emptyMessage}</Text> : <>
+    {!days.length ? <Text style={s.chartEmpty}>{emptyMessage}</Text> : <>
       <View style={s.readout}>
         <View style={{ gap: theme.space[4] }}>
-          <Text style={s.readoutDate}>{recordDate(selected.captured_at)}</Text>
+          <Text style={s.readoutDate}>{recordDate(selectedDay.date)}{showsAverage ? ` · ${selectedDay.records.length}회 평균` : ''}</Text>
           <Text style={[s.readoutValue, { color: selectedValue === null ? theme.text.secondary : theme.action.primary }]}>{measurement(selectedValue, m.unit, activeMetric === 'pain' ? '미입력' : '측정 불가')}</Text>
         </View>
         {change && <View style={s.changeSummary}>
-          <Text style={s.changeCaption}>{recordDate(baseline.captured_at, true)} 대비</Text>
-          <Text accessibilityLabel={`${recordDate(baseline.captured_at)} 대비 ${formatDelta(change.delta, m.unit)}`} style={[s.changeValue, { color: theme.data.change[change.tone] }]}>{formatDelta(change.delta, m.unit)}</Text>
+          <Text style={s.changeCaption}>{recordDate(baseline.date, true)} 대비</Text>
+          <Text accessibilityLabel={`${recordDate(baseline.date)} 대비 ${formatDelta(change.delta, m.unit)}`} style={[s.changeValue, { color: theme.data.change[change.tone] }]}>{formatDelta(change.delta, m.unit)}</Text>
         </View>}
       </View>
-      {sameDayRecords.length > 1 && <View style={[s.wrap, { marginTop: theme.space[8] }]}>
-        {sameDayRecords.map((item, index) => <Chip key={item.id} label={`${index + 1}번째`} active={item.id === selected.id} onPress={() => setSelectedId(item.id)} activeStyle={selectedSoft} />)}
+      {selectedDay.records.length > 1 && <View style={[s.wrap, { marginTop: theme.space[8] }]}>
+        <Chip label="평균" active={!selectedRecord} onPress={() => setSelectedId(null)} activeStyle={selectedSoft} />
+        {selectedDay.records.map((item, index) => <Chip key={item.id} label={`${index + 1}번째`} active={item.id === selectedRecord?.id} onPress={() => setSelectedId(item.id)} activeStyle={selectedSoft} />)}
       </View>}
       {!values.length ? <Text style={s.cardSub}>{m.label} 측정값 없음</Text> : <View style={s.chartArea}>
         <View style={s.yAxis}>{ticks.map(tick => <Text key={tick} style={[s.yTick, { top: y(tick) - 7 }]}>{Number(tick.toFixed(1))}{m.unit}</Text>)}</View>
         <View style={s.flex1} onLayout={e => setWidth(e.nativeEvent.layout.width)}>{width > 0 && <>
           <Svg width={width} height={CHART_HEIGHT}>
             {ticks.map(tick => <Line key={tick} x1={0} x2={width} y1={y(tick)} y2={y(tick)} stroke={theme.border.divider} strokeDasharray="4 4" />)}
-            <Line x1={x(selected)} x2={x(selected)} y1={0} y2={CHART_HEIGHT} stroke={theme.border.divider} />
+            <Line x1={x(selectedDay)} x2={x(selectedDay)} y1={0} y2={CHART_HEIGHT} stroke={theme.border.divider} />
             {segments.filter(segment => segment.length > 1).map((segment, index) => <Polyline key={index} points={segment.join(' ')} fill="none" stroke={theme.action.primary} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />)}
-            {points.map(item => { const value = metricValue(item, m.key); return value === null ? null : <Circle key={item.id} cx={x(item)} cy={y(value)} r={item.id === selected.id ? 5 : 3} fill={item.id === selected.id ? theme.action.primary : theme.surface.card} stroke={theme.action.primary} strokeWidth={2} /> })}
+            {days.filter(day => day.records.length > 1).flatMap(day => day.records.map(item => {
+              // Individual records of a multi-record day; the mean point below carries the line.
+              const value = metricValue(item, m.key)
+              const active = item.id === selectedRecord?.id
+              return value === null ? null : <Circle key={item.id} cx={x(day)} cy={y(value)} r={active ? 4 : 2.5} fill={active ? theme.action.primary : theme.surface.card} stroke={theme.action.primary} strokeOpacity={active ? 1 : 0.45} strokeWidth={1.5} />
+            }))}
+            {days.map(day => day.value === null ? null : <Circle key={day.date} cx={x(day)} cy={y(day.value)} r={day.date === selectedDay.date ? 5 : 3} fill={day.date === selectedDay.date && !selectedRecord ? theme.action.primary : theme.surface.card} stroke={theme.action.primary} strokeWidth={2} />)}
           </Svg>
-          {points.map(item => <Pressable key={item.id} accessibilityLabel={`${recordDate(item.captured_at)} ${m.label} ${measurement(metricValue(item, m.key), m.unit)}`} onPress={() => setSelectedId(item.id)} style={[s.chartHit, { left: Math.max(0, x(item) - 12), width: 24 }]} />)}
+          {days.map(day => <Pressable key={day.date} accessibilityLabel={dayLabel(day)} onPress={() => selectDay(day)} style={[s.chartHit, { left: Math.max(0, x(day) - 12), width: 24 }]} />)}
         </>}</View>
       </View>}
-      <View style={[s.rowBetween, { marginTop: theme.space[4] }]}><Text style={s.tinyMuted}>{recordDate(points[0].captured_at, true)}</Text><Text style={s.tinyMuted}>{recordDate(points[points.length - 1].captured_at, true)}</Text></View>
+      <View style={[s.rowBetween, { marginTop: theme.space[4] }]}><Text style={s.tinyMuted}>{recordDate(days[0].date, true)}</Text><Text style={s.tinyMuted}>{recordDate(days[days.length - 1].date, true)}</Text></View>
     </>}
   </View>
 }
